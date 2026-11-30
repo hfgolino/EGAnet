@@ -2,7 +2,9 @@
 #'
 #' @description Computes the Ergodicity Information Index
 #'
-#' @param dynEGA.object A \code{\link[EGAnet]{dynEGA.ind.pop}} object
+#' @param dynEGA.object A \code{\link[EGAnet]{dynEGA}} or a
+#' \code{\link[EGAnet]{dynEGA.ind.pop}} object. If a \code{\link[EGAnet]{dynEGA}}
+#' object, then \code{level = c("individual", "population")} is required
 #'
 #' @param use Character (length = 1).
 #' A string indicating what network element will be used
@@ -25,19 +27,25 @@
 #' Number of shuffles used to compute the Kolmogorov complexity.
 #' Defaults to \code{5000}
 #'
+#' @param seed Numeric (length = 1).
+#' Defaults to \code{NULL} or random results.
+#' Set for reproducible results.
+#' See \href{https://r-ega.net/articles/reproducibility-prng.html}{Reproducibility and PRNG}
+#' for more details on random number generation in \code{\link{EGAnet}}
+#'
 #' @return Returns a list containing:
 #'
-#' \item{PrimeWeight}{The prime-weight encoding of the individual networks}
+#' \item{KComp}{The Kolmogorov complexity of the encoded individual networks}
 #'
-#' \item{PrimeWeight.pop}{The prime-weight encoding of the population network}
-#'
-#' \item{Kcomp}{The Kolmogorov complexity of the prime-weight encoded individual networks}
-#'
-#' \item{Kcomp.pop}{The Kolmogorov complexity of the prime-weight encoded population network}
-#'
-#' \item{complexity}{The complexity metric proposed by Santora and Nicosia (2020)}
+#' \item{KComp.pop}{The Kolmogorov complexity of the encoded population network}
 #'
 #' \item{EII}{The Ergodicity Information Index}
+#'
+#' \item{PrimeWeight}{The prime-weight encoding of the individual networks
+#' (not returned when \code{use = "edge.list"})}
+#'
+#' \item{PrimeWeight.pop}{The encoding of the population network
+#' (not returned when \code{use = "edge.list"})}
 #'
 #' @author Hudson Golino <hfg9s at virginia.edu> and Alexander Christensen <alexpaulchristensen@gmail.com>
 #'
@@ -65,11 +73,11 @@
 #' @export
 #'
 # Ergodicity Information Index ----
-# Updated 12.11.2023
+# Updated 30.11.2026
 ergoInfo <- function(
     dynEGA.object,
     use = c("edge.list", "unweighted", "weighted"),
-    shuffles = 5000
+    shuffles = 5000, seed = NULL
 )
 {
   
@@ -79,6 +87,13 @@ ergoInfo <- function(
   # Check for appropriate class ("dynEGA.ind.pop" defunct to legacy)
   if(!is(dynEGA.object, "dynEGA") & !is(dynEGA.object, "dynEGA.ind.pop")){
     class_error(dynEGA.object, "dynEGA", "ergoInfo")
+  }
+  
+  # Check for 'seed' errors
+  if(!is.null(seed)){
+    length_error(seed, 1, "ergoInfo")
+    typeof_error(seed, "numeric", "ergoInfo")
+    range_error(seed, c(0, Inf), "ergoInfo")
   }
   
   # Control exponential notation of numbers
@@ -192,6 +207,10 @@ ergoInfo <- function(
   edge_list <- t(edge_list[,keep_weights])
   population_edge_list <- t(population_edge_list[,keep_weights])
   
+  # Every shuffle needs its own seed: one per iteration for the
+  # individuals and one for the population (random when `seed` is `NULL`)
+  seeds <- reproducible_seeds(2 * shuffles, seed)
+  
   # Get k-complexity for individuals and population
   kcomplexities <- lapply(
     seq_len(shuffles), function(iteration){
@@ -200,10 +219,12 @@ ergoInfo <- function(
       return(
         c(
           individual = k_complexity(
-            edge_list[,shuffle_replace(edge_sequence)]
+            edge_list[,shuffle_replace(edge_sequence, seed = seeds[iteration])]
           ),
           population = k_complexity(
-            population_edge_list[,shuffle_replace(population_edge_sequence)]
+            population_edge_list[,shuffle_replace(
+              population_edge_sequence, seed = seeds[shuffles + iteration]
+            )]
           )
         )
       )

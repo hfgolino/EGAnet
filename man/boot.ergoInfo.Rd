@@ -11,7 +11,8 @@ boot.ergoInfo(
   shuffles = 5000,
   iter = 100,
   ncores,
-  verbose = TRUE
+  verbose = TRUE,
+  seed = NULL
 )
 }
 \arguments{
@@ -22,7 +23,7 @@ object, then \code{level = c("individual", "population")} is required}
 \item{EII}{A \code{\link[EGAnet]{ergoInfo}} object
 used to estimate the Empirical Ergodicity Information Index
 or the estimated value of EII estimated using the \code{\link[EGAnet]{ergoInfo}}
-function. Inherits \code{use} from \code{\link[EGAnet]{ergoInfo}}.
+function. Inherits \code{use} and \code{shuffles} from \code{\link[EGAnet]{ergoInfo}}.
 If no \code{\link[EGAnet]{ergoInfo}} object is provided, then it is estimated}
 
 \item{use}{Character (length = 1).
@@ -63,6 +64,15 @@ then type: \code{parallel::detectCores()}}
 Should progress be displayed?
 Defaults to \code{TRUE}.
 Set to \code{FALSE} to not display progress}
+
+\item{seed}{Numeric (length = 1).
+Defaults to \code{NULL} or random results.
+Set for reproducible results, which do not depend on \code{ncores}.
+If \code{EII} is not provided, then \code{seed} is also used to estimate it.
+To reproduce a result with \code{EII} provided, set \code{seed} in
+\code{\link[EGAnet]{ergoInfo}} as well.
+See \href{https://r-ega.net/articles/reproducibility-prng.html}{Reproducibility and PRNG}
+for more details on random number generation in \code{\link{EGAnet}}}
 }
 \value{
 Returns a list containing:
@@ -71,11 +81,11 @@ Returns a list containing:
 
 \item{boot.ergoInfo}{The values of the Ergodicity Information Index obtained in the bootstrap}
 
-\item{p.value}{The two-sided \emph{p}-value of the bootstrap test for the Ergodicity Information Index.
-The null hypothesis is that the empirical Ergodicity Information index is equal to or greater than the expected value of the EII
+\item{p.value}{The one-sided \emph{p}-value of the bootstrap test for the Ergodicity Information Index:
+the proportion of values (the bootstrap values and the empirical value itself) that are less than
+or equal to the empirical Ergodicity Information Index.
+The null hypothesis is that the empirical Ergodicity Information Index is equal to or greater than the expected value of the EII
 with small variation in the population structure}
-
-\item{effect}{Indicates wheter the empirical EII is greater or less then the bootstrap distribution of EII.}
 
 \item{interpretation}{How you can interpret the result of the test in plain English}
 }

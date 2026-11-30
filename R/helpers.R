@@ -2445,8 +2445,8 @@ sparse_network <- function(network)
 
 #' @noRd
 # Scramble networks ----
-# Updated 11.11.2023
-network_scramble <- function(base, comparison)
+# Updated 30.11.2026
+network_scramble <- function(base, comparison, seed = NULL)
 {
 
   # Get sparse networks
@@ -2463,8 +2463,11 @@ network_scramble <- function(base, comparison)
   # Get unique indices in comparison
   unique_index <- !base_edges & comparison_edges
 
-  # Assign edges
-  base_sparse$weight[-shuffle(which(base_edges), shared_total)] <- 0
+  # Get random base edges to keep (as many as are shared)
+  keep_index <- shuffle(which(base_edges), shared_total, seed = seed)
+
+  # Assign edges (`%in%` removes all base edges when none are shared)
+  base_sparse$weight[!seq_along(base_edges) %in% keep_index] <- 0
   base_sparse$weight[unique_index] <- comparison_sparse$weight[unique_index]
 
   # Remove zero edges from equivalent
