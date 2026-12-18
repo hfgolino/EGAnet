@@ -326,7 +326,9 @@ rnorm_ziggurat <- function(n, seed = NULL)
 # Louvain community detection ----
 # {EGAnet}'s own C implementation of (unsigned) modularity Louvain
 # (see `src/louvain.c`), replacing `igraph::cluster_louvain` in
-# `community.detection` and `community.consensus`. Node shuffling
+# `community.detection` (`community.consensus` and `community.prism`
+# apply the same C implementation through `src/consensus.c`, and
+# the legacy `r_community.consensus` calls this function). Node shuffling
 # uses xoshiro256++ (like the rest of {EGAnet}'s reproducible random
 # generation), so -- unlike `igraph::cluster_louvain`, which draws on
 # R's global RNG -- results are a pure function of `network`,
@@ -338,7 +340,7 @@ rnorm_ziggurat <- function(n, seed = NULL)
 # full multilevel aggregation to convergence) -- only that single,
 # requested level is returned, as `membership` (vector) and
 # `modularity` (scalar)
-# Updated 26.07.2026
+# Updated 18.12.2026
 louvain <- function(graph, resolution = 1, seed = NULL, order = c("higher", "lower"), ...)
 {
 

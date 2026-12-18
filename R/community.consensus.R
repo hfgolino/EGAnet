@@ -161,7 +161,7 @@
 #' @export
 #'
 # Compute consensus clustering for EGA ----
-# Updated 06.08.2023
+# Updated 18.12.2026
 community.consensus <- function(
     network,
     order = c("lower", "higher"), resolution = 1,
@@ -247,44 +247,56 @@ community.consensus <- function(
       )
     }
 
-    # Algorithm function -- {EGAnet}'s own C implementation (see `src/louvain.c`)
-    algorithm.FUN <- louvain
-
-    # Algorithm arguments -- `order` is passed straight through to `louvain`,
-    # which computes *only* the requested order at the C level ("lower"
-    # stops after the first local-moving pass; "higher" runs full multilevel
-    # aggregation), rather than always computing "higher" and slicing out
-    # a level after the fact
-    algorithm.ARGS <- obtain_arguments(
-      FUN = algorithm.FUN,
-      FUN.args = list(resolution = resolution, order = order)
+    # Apply Louvain `consensus.iter` times and obtain the consensus in C
+    # (see `src/consensus.c`) -- each application is {EGAnet}'s own C
+    # implementation of Louvain (see `src/louvain.c`), which computes
+    # *only* the requested `order` ("lower" stops after the first
+    # local-moving pass; "higher" runs full multilevel aggregation)
+    #
+    # The original R implementation is kept as `r_community.consensus`
+    # (see `R_versions.R`) and gives identical results for the same `seed`
+    output <- .Call(
+      "r_louvain_consensus",
+      network * 1, # ensure double storage
+      as.double(resolution),
+      as.double(swiftelse(is.null(seed), NA, seed)), # `NA` = `NULL`
+      as.integer(order == "lower"),
+      as.integer(consensus.iter),
+      switch(
+        consensus.method,
+        "most_common" = 0L,
+        "highest_modularity" = 1L,
+        "iterative" = 2L,
+        "lowest_tefi" = 3L # memberships only (selection with TEFI below)
+      ),
+      PACKAGE = "EGAnet"
     )
 
-    # Set network directly (no need to convert to {igraph} and back --
-    # `algorithm.FUN` is always our own `louvain`, which accepts a matrix)
-    algorithm.ARGS[[1]] <- network
-
-    # Get consensus method function
-    consensus.FUN <- switch(
+    # Set up results
+    result <- switch(
       consensus.method,
-      "highest_modularity" = highest_modularity,
-      "iterative" = iterative,
-      "most_common" = most_common,
-      "lowest_tefi" = lowest_tefi
+      "highest_modularity" = list(
+        selected_solution = output$selected,
+        memberships = output$memberships,
+        modularities = output$modularities
+      ),
+      "iterative" = list(
+        selected_solution = output$selected,
+        iterations = output$iterations
+      ),
+      "most_common" = list(
+        selected_solution = output$selected,
+        memberships = output$memberships,
+        # Only needed for the full results
+        proportion_table = swiftelse(
+          membership.only, NULL,
+          count_table(output$memberships, proportion = TRUE)
+        )
+      ),
+      "lowest_tefi" = lowest_tefi_select(
+        output$memberships, correlation.matrix
+      )
     )
-
-    # Set arguments
-    consensus.ARGS <- list(
-      FUN = algorithm.FUN,
-      FUN.ARGS = as.list(algorithm.ARGS),
-      consensus.iter = consensus.iter,
-      seed = seed,
-      correlation.matrix = correlation.matrix,
-      dimensions = dimensions
-    )
-
-    # Get result
-    result <- do.call(consensus.FUN, as.list(consensus.ARGS))
 
   }
 
@@ -476,182 +488,14 @@ summary.EGA.consensus <- function(object, ...)
 }
 
 #' @noRd
-# Standard application method ----
-# Updated 26.07.2026
-consensus_application <- function(
-    FUN, FUN.ARGS, consensus.iter, seed = NULL
-)
+# Lowest TEFI selection ----
+# Selects, among the unique memberships, the one with the lowest TEFI
+# (the R version of every consensus method is in `R_versions.R`)
+# Updated 18.12.2026
+lowest_tefi_select <- function(memberships, correlation.matrix)
 {
 
-  # Generate a reproducible sub-seed for each application -- without this,
-  # every application would receive the same `seed` and therefore return
-  # an identical (non-consensus) result
-  seeds <- reproducible_seeds(consensus.iter, seed)
-
-  # Apply algorithm
-  return(
-    lapply(
-      seq_len(consensus.iter), function(i){
-        FUN.ARGS$seed <- seeds[i]
-        do.call(what = FUN, args = FUN.ARGS)
-      }
-    )
-  )
-
-}
-
-#' @noRd
-# Highest modularity method ----
-# Updated 01.07.2023
-highest_modularity <- function(
-    FUN, FUN.ARGS,
-    consensus.iter, seed = NULL,
-    correlation.matrix, # not used
-    dimensions
-)
-{
-
-  # Apply algorithm
-  communities <- consensus_application(
-    FUN = FUN, FUN.ARGS = FUN.ARGS,
-    consensus.iter = consensus.iter, seed = seed
-  )
-
-  # Obtain modularities -- `x$modularity` already corresponds to whichever
-  # `order` was requested at the algorithm level (see `community.consensus`)
-  modularities <- nvapply(
-    communities, function(x){
-      x$modularity[length(x$modularity)]
-    }
-  )
-
-  # Obtain memberships
-  memberships <- t(nvapply(
-    communities, function(x){x$membership}, LENGTH = dimensions[2]
-  ))
-
-  # Set up return list
-  return(
-    list(
-      selected_solution = memberships[which.max(modularities),],
-      memberships = memberships,
-      modularities = modularities
-    )
-  )
-
-}
-
-#' @noRd
-# Function to check for binary matrix ----
-# Updated 01.07.2023
-binary_check <- function(b_matrix)
-{
-  return(all(b_matrix == 0 | b_matrix == 1))
-}
-
-#' @noRd
-# Iterative method ----
-# Updated 06.07.2023
-iterative <- function(
-    FUN, FUN.ARGS,
-    consensus.iter, seed = NULL,
-    correlation.matrix, # not used
-    dimensions
-)
-{
-
-  # Initialize iterations
-  iterations <- 1
-
-  # Loop over for consensus
-  while(TRUE){
-
-    # Each pass needs its own reproducible seed -- otherwise every pass
-    # after the first would repeat the first pass's sub-seeds
-    pass_seed <- swiftelse(is.null(seed), NULL, seed + iterations - 1)
-
-    # Apply algorithm
-    communities <- consensus_application(
-      FUN = FUN, FUN.ARGS = FUN.ARGS,
-      consensus.iter = consensus.iter, seed = pass_seed
-    )
-
-    # Obtain memberships
-    memberships <- t(nvapply(
-      communities, function(x){x$membership}, LENGTH = dimensions[2]
-    ))
-
-    # Initialize consensus matrix
-    consensus_matrix <- matrix(
-      nrow = dimensions[2], ncol = dimensions[2]
-    )
-
-    # Loop over to get proportions
-    for(i in seq_len(dimensions[2])){
-      for(j in i:dimensions[2]){
-
-        # Fill consensus matrix
-        consensus_matrix[i,j] <- consensus_matrix[j,i] <- sum(
-          memberships[,i] == memberships[,j],
-          na.rm = TRUE
-        )
-
-      }
-    }
-
-    # Divide by iterations
-    consensus_matrix <- consensus_matrix / consensus.iter
-
-    # Threshold values
-    consensus_matrix[consensus_matrix < 0.30] <- 0
-
-    # Check for break
-    if(binary_check(consensus_matrix)){
-      break
-    }
-
-    # Increase iterations
-    iterations <- iterations + 1
-
-    # Update network (if continuing) -- `FUN.ARGS[[1]]` is always a plain
-    # matrix now, since `FUN` is always our own `louvain`
-    FUN.ARGS[[1]] <- consensus_matrix
-
-  }
-
-  # Set up return list
-  return(
-    list(
-      selected_solution = memberships[1,],
-      iterations = iterations
-    )
-  )
-
-}
-
-#' @noRd
-# Lowest TEFI method ----
-# Updated 06.07.2023
-lowest_tefi <- function(
-    FUN, FUN.ARGS,
-    consensus.iter, seed = NULL,
-    correlation.matrix, # used in function
-    dimensions
-)
-{
-
-  # Apply algorithm
-  communities <- consensus_application(
-    FUN = FUN, FUN.ARGS = FUN.ARGS,
-    consensus.iter = consensus.iter, seed = seed
-  )
-
-  # Obtain memberships
-  memberships <- t(nvapply(
-    communities, function(x){x$membership}, LENGTH = dimensions[2]
-  ))
-
-  # Prepare a data frame
+  # Obtain unique memberships
   unique_table <- unique(memberships, MARGIN = 1)
 
   # Get dimensions
@@ -673,47 +517,10 @@ lowest_tefi <- function(
       selected_solution = unique_table[which.min(tefis),],
       memberships = memberships,
       tefis = tefis,
-      proportion_table = unique_table
+      # Unique memberships alongside their frequencies (same rows, in the
+      # same order, as `unique_table`, so `tefis` corresponds to each row)
+      proportion_table = count_table(memberships, proportion = TRUE)
     )
   )
 
 }
-
-#' @noRd
-# Most Common method ----
-# Updated 06.07.2023
-most_common <- function(
-    FUN, FUN.ARGS,
-    consensus.iter, seed = NULL,
-    correlation.matrix, # not used
-    dimensions
-)
-{
-
-  # Apply algorithm
-  communities <- consensus_application(
-    FUN = FUN, FUN.ARGS = FUN.ARGS,
-    consensus.iter = consensus.iter, seed = seed
-  )
-
-  # Obtain memberships
-  memberships <- t(nvapply(
-    communities, function(x){x$membership}, LENGTH = dimensions[2]
-  ))
-
-  # Prepare a data frame
-  proportion_table <- count_table(memberships, proportion = TRUE)
-
-  # Set up return list
-  return(
-    list(
-      selected_solution = proportion_table[
-        which.max(proportion_table$Value), seq_len(dimensions[2])
-      ],
-      memberships = memberships,
-      proportion_table = proportion_table
-    )
-  )
-
-}
-

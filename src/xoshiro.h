@@ -24,4 +24,7 @@ double xoshiro_uniform(xoshiro256_state* state);
 // Seed from the clock time, process ID, and a per-process counter
 uint64_t random_seed(void);
 
+// Seed from a double, as R's `seed` arguments (0 or NaN = `random_seed()`)
+uint64_t seed_from_double(double seed);
+
 #endif /* XOSHIRO256PLUSPLUS_H */

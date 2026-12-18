@@ -165,11 +165,8 @@ void seed_xoshiro256(xoshiro256_state* state, uint64_t seed) {
 
 }
 
-// Seed from R: a double or integer (0 = clock time, process ID, and counter)
-uint64_t seed_from_r(SEXP r_seed) {
-
-    // Obtain seed
-    double seed = asReal(r_seed);
+// Seed from a double (0 or NaN = clock time, process ID, and counter)
+uint64_t seed_from_double(double seed) {
 
     // Random seed
     if(ISNAN(seed) || seed == 0) {
@@ -179,6 +176,11 @@ uint64_t seed_from_r(SEXP r_seed) {
     // Return seed (non-negative)
     return (uint64_t) fabs(seed);
 
+}
+
+// Seed from R: a double or integer (0 = clock time, process ID, and counter)
+uint64_t seed_from_r(SEXP r_seed) {
+    return seed_from_double(asReal(r_seed));
 }
 
 // Function to generate random uniform data in the open interval (0, 1)
