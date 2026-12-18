@@ -6,7 +6,10 @@
 // network, plus a workspace so that runs do not allocate memory
 struct louvain_ctx;
 
-// Create a context for a `n x n` (column-major, non-negative) network
+// Create a context for a `n x n` (column-major, non-negative) network. The
+// context keeps its own copy of everything it needs: `network` is not read
+// after this call returns, so the caller may overwrite or free it while the
+// context is in use (consensus clustering relies on this)
 struct louvain_ctx* louvain_ctx_create(const double* network, int n, double resolution);
 
 // One Louvain run (`seed` as in `louvain()`; 0 = clock time). Writes the last

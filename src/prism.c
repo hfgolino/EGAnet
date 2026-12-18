@@ -67,7 +67,7 @@ static int prism_consensus(
     // Apply consensus clustering
     if(!consensus_louvain(
         ws, network, m, seed, resolution, lower_order, consensus_method,
-        memberships, &iterations
+        memberships, NULL /* every application is not needed */, &iterations
     )) {
         return 0;
     }

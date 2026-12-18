@@ -12,7 +12,7 @@ extern SEXP r_xoshiro_uniform(SEXP n, SEXP r_seed);
 extern SEXP r_xoshiro_shuffle(SEXP r_vector, SEXP r_seed);
 extern SEXP r_xoshiro_shuffle_replace(SEXP r_vector, SEXP r_size, SEXP r_seed);
 extern SEXP r_exact_signs(SEXP r_ordered_network, SEXP r_max_visited);
-extern SEXP r_louvain_consensus(SEXP r_network, SEXP r_resolution, SEXP r_seed, SEXP r_lower_order, SEXP r_consensus_iter, SEXP r_method);
+extern SEXP r_louvain_consensus(SEXP r_network, SEXP r_resolution, SEXP r_seed, SEXP r_lower_order, SEXP r_consensus_iter, SEXP r_method, SEXP r_return_memberships);
 extern SEXP r_prism(SEXP r_network, SEXP r_seed, SEXP r_resolution, SEXP r_lower_order, SEXP r_consensus_iter, SEXP r_consensus_method, SEXP r_allow_singleton);
 
 // Register native routine
@@ -66,7 +66,7 @@ static const R_CallMethodDef CallEntries[] = {
     {
         "r_louvain_consensus", // Name of function call in R
         (DL_FUNC)&r_louvain_consensus, // Name of C function
-         6 // Number of arguments
+         7 // Number of arguments
     },
     {
         "r_prism", // Name of function call in R

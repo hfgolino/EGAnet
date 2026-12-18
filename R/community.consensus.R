@@ -255,9 +255,12 @@ community.consensus <- function(
     #
     # The original R implementation is kept as `r_community.consensus`
     # (see `R_versions.R`) and gives identical results for the same `seed`
+    # Ensure double storage (copies only when not already double)
+    storage.mode(network) <- "double"
+
     output <- .Call(
       "r_louvain_consensus",
-      network * 1, # ensure double storage
+      network,
       as.double(resolution),
       as.double(swiftelse(is.null(seed), NA, seed)), # `NA` = `NULL`
       as.integer(order == "lower"),
@@ -269,6 +272,9 @@ community.consensus <- function(
         "iterative" = 2L,
         "lowest_tefi" = 3L # memberships only (selection with TEFI below)
       ),
+      # Every application is only needed for the full results (and TEFI);
+      # otherwise the C code never builds that `consensus.iter x nodes` matrix
+      !membership.only || consensus.method == "lowest_tefi",
       PACKAGE = "EGAnet"
     )
 

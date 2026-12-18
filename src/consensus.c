@@ -8,6 +8,12 @@
        `seed_from_double()`, each sub-seed `(double) next()`
      - each application: `louvain()` (see src/louvain.c); the network-only
        work is shared by every application through one `louvain_ctx`
+
+   Memory: applications are not kept. Each one is written to a single row
+   and folded into what the method needs -- the distinct applications
+   ("most_common"), the best one ("highest_modularity"), or co-assignment
+   counts ("iterative") -- and, only when R asks for them, straight into
+   the R matrix of every application
      - "most_common": `count_table()` + `which.max()` -- the first of the
        most frequent distinct solutions, in order of first appearance
      - "highest_modularity": `which.max()` of each application's modularity
@@ -30,20 +36,6 @@
 #define ITERATIVE_THRESHOLD 0.30
 
 /* Functions for Memberships */
-
-// Generate sub-seeds (as `reproducible_seeds(n, seed)`)
-static void consensus_seeds(double* seeds, int n, double seed) {
-
-    // Seed the random number generator
-    xoshiro256_state state;
-    seed_xoshiro256(&state, seed_from_double(seed));
-
-    // Generate sub-seeds
-    for(int i = 0; i < n; i++) {
-        seeds[i] = (double) next(&state);
-    }
-
-}
 
 // Get maximum value
 int max_int(const int* x, int n) {
@@ -95,6 +87,8 @@ int reindex_first_appearance(int* x, int n, int max_label) {
 
 }
 
+/* Functions for Distinct Rows */
+
 // FNV-1a hash of one row
 static uint64_t hash_row(const int* row, int ncol) {
 
@@ -112,69 +106,140 @@ static uint64_t hash_row(const int* row, int ncol) {
 
 }
 
-// Distinct rows in order of first appearance (as `count_table`)
-int distinct_rows(const int* rows, int nrow, int ncol, int* first_row, int* counts) {
+// Empty a row set for rows of length `ncol`, with room for `max_rows`
+// insertions (memory is kept, and only grows, across resets)
+static void row_set_reset(struct row_set* set, int ncol, int max_rows) {
 
-    // Open-addressing hash table (power of two, load <= 0.5)
-    int table_size = 2;
-    while(table_size < 2 * nrow) {
-        table_size <<= 1;
+    // Grow the table and the per-row arrays
+    if(max_rows > set->max_rows || set->table == NULL) {
+
+        // Open-addressing hash table (power of two, load <= 0.5)
+        int table_size = 2;
+        while(table_size < 2 * max_rows) {
+            table_size <<= 1;
+        }
+
+        // At least one row
+        size_t row_size = max_rows > 0 ? (size_t) max_rows : 1;
+
+        // Allocate memory
+        free(set->table);
+        free(set->hashes);
+        free(set->first_row);
+        free(set->counts);
+        set->table = (int*)malloc(table_size * sizeof(int));
+        set->hashes = (uint64_t*)malloc(row_size * sizeof(uint64_t));
+        set->first_row = (int*)malloc(row_size * sizeof(int));
+        set->counts = (int*)malloc(row_size * sizeof(int));
+        set->mask = table_size - 1;
+        set->max_rows = max_rows;
+
     }
-    int mask = table_size - 1;
 
-    // Initialize table (-1 = empty) and hashes of distinct rows
-    int* table = (int*)malloc(table_size * sizeof(int));
-    uint64_t* hashes = (uint64_t*)malloc((nrow > 0 ? nrow : 1) * sizeof(uint64_t));
-    for(int i = 0; i < table_size; i++) {
-        table[i] = -1;
+    // Empty the table (-1 = empty)
+    for(int i = 0; i <= set->mask; i++) {
+        set->table[i] = -1;
     }
 
-    // Initialize number of distinct rows
-    int n_unique = 0;
+    // Set row length and number of distinct rows
+    set->ncol = ncol;
+    set->n_unique = 0;
 
-    // Loop over rows
-    for(int r = 0; r < nrow; r++) {
+}
 
-        // Obtain row and its hash
-        const int* row = rows + (size_t) r * ncol;
-        uint64_t hash = hash_row(row, ncol);
-        int slot = (int)(hash & mask);
+// Free a row set
+static void row_set_free(struct row_set* set) {
 
-        // Probe the table
-        while(1) {
+    // Free memory
+    free(set->table);
+    free(set->hashes);
+    free(set->first_row);
+    free(set->counts);
+    free(set->rows);
 
-            // Obtain distinct row in slot
-            int k = table[slot];
+    // Reset pointers and sizes
+    memset(set, 0, sizeof(*set));
 
-            // New distinct row
-            if(k < 0) {
-                table[slot] = n_unique;
-                hashes[n_unique] = hash;
-                first_row[n_unique] = r;
-                counts[n_unique] = 1;
-                n_unique++;
-                break;
+}
+
+// Insert row `r` (copied when distinct); returns its distinct index
+static int row_set_insert(struct row_set* set, const int* row, int r) {
+
+    // Obtain row length, hash, and slot
+    int ncol = set->ncol;
+    uint64_t hash = hash_row(row, ncol);
+    int slot = (int)(hash & set->mask);
+
+    // Probe the table
+    while(1) {
+
+        // Obtain distinct row in slot
+        int k = set->table[slot];
+
+        // New distinct row
+        if(k < 0) {
+
+            // Register distinct row
+            k = set->n_unique++;
+            set->table[slot] = k;
+            set->hashes[k] = hash;
+            set->first_row[k] = r;
+            set->counts[k] = 1;
+
+            // Grow the store of distinct rows (doubling)
+            size_t needed = (size_t) set->n_unique * ncol;
+            if(needed > set->rows_size) {
+                size_t size = set->rows_size > 0 ? 2 * set->rows_size : (size_t) ncol * 8;
+                if(size < needed) {
+                    size = needed;
+                }
+                set->rows = (int*)realloc(set->rows, (size > 0 ? size : 1) * sizeof(int));
+                set->rows_size = size;
             }
 
-            // Existing distinct row
-            if(
-                hashes[k] == hash &&
-                memcmp(rows + (size_t) first_row[k] * ncol, row, ncol * sizeof(int)) == 0
-            ) {
-                counts[k]++;
-                break;
-            }
+            // Store distinct row
+            memcpy(set->rows + (size_t) k * ncol, row, ncol * sizeof(int));
 
-            // Next slot
-            slot = (slot + 1) & mask;
+            return k;
 
         }
 
+        // Existing distinct row
+        if(
+            set->hashes[k] == hash &&
+            memcmp(set->rows + (size_t) k * ncol, row, ncol * sizeof(int)) == 0
+        ) {
+            set->counts[k]++;
+            return k;
+        }
+
+        // Next slot
+        slot = (slot + 1) & set->mask;
+
     }
 
+}
+
+// Distinct rows in order of first appearance (as `count_table`)
+int distinct_rows(const int* rows, int nrow, int ncol, int* first_row, int* counts) {
+
+    // Initialize row set
+    struct row_set set;
+    memset(&set, 0, sizeof(set));
+    row_set_reset(&set, ncol, nrow);
+
+    // Insert rows
+    for(int r = 0; r < nrow; r++) {
+        row_set_insert(&set, rows + (size_t) r * ncol, r);
+    }
+
+    // Copy first appearances and frequencies
+    int n_unique = set.n_unique;
+    memcpy(first_row, set.first_row, n_unique * sizeof(int));
+    memcpy(counts, set.counts, n_unique * sizeof(int));
+
     // Free memory
-    free(table);
-    free(hashes);
+    row_set_free(&set);
 
     // Return number of distinct rows
     return n_unique;
@@ -183,25 +248,23 @@ int distinct_rows(const int* rows, int nrow, int ncol, int* first_row, int* coun
 
 /* Functions for the Consensus Workspace */
 
-// Create a workspace
+// Create a workspace (memory that only one method needs is allocated on its
+// first use, see `consensus_louvain`)
 struct consensus_workspace* consensus_workspace_create(int max_n, int consensus_iter) {
 
     // Initialize workspace
     struct consensus_workspace* ws = (struct consensus_workspace*)calloc(1, sizeof(struct consensus_workspace));
+    ws->max_n = max_n;
     ws->consensus_iter = consensus_iter;
 
     // Sizes (at least one element)
-    size_t memberships_size = (size_t) consensus_iter * max_n > 0 ? (size_t) consensus_iter * max_n : 1;
-    size_t network_size = (size_t) max_n * max_n > 0 ? (size_t) max_n * max_n : 1;
+    size_t n_size = max_n > 0 ? (size_t) max_n : 1;
+    size_t iter_size = consensus_iter > 0 ? (size_t) consensus_iter : 1;
 
     // Allocate memory
-    ws->seeds = (double*)malloc(consensus_iter * sizeof(double));
-    ws->memberships = (int*)malloc(memberships_size * sizeof(int));
-    ws->modularities = (double*)malloc(consensus_iter * sizeof(double));
-    ws->first_row = (int*)malloc(consensus_iter * sizeof(int));
-    ws->counts = (int*)malloc(consensus_iter * sizeof(int));
-    ws->network_buffer = (double*)malloc(network_size * sizeof(double));
-    ws->consensus_matrix = (double*)malloc(network_size * sizeof(double));
+    ws->row = (int*)malloc(n_size * sizeof(int));
+    ws->selected_row = (int*)malloc(n_size * sizeof(int));
+    ws->modularities = (double*)malloc(iter_size * sizeof(double));
 
     // Return workspace
     return ws;
@@ -217,38 +280,174 @@ void consensus_workspace_free(struct consensus_workspace* ws) {
     }
 
     // Free memory
-    free(ws->seeds);
-    free(ws->memberships);
+    free(ws->row);
+    free(ws->selected_row);
     free(ws->modularities);
-    free(ws->first_row);
-    free(ws->counts);
-    free(ws->network_buffer);
+    free(ws->community_start);
+    free(ws->community_members);
+    free(ws->community_cursor);
     free(ws->consensus_matrix);
+    row_set_free(&ws->distinct);
     free(ws);
+
+}
+
+// Allocate the "iterative" consensus matrix and counting-sort scratch
+static void ensure_iterative(struct consensus_workspace* ws) {
+
+    // Check for existing memory
+    if(ws->consensus_matrix != NULL) {
+        return;
+    }
+
+    // Sizes (at least one element)
+    size_t n_size = ws->max_n > 0 ? (size_t) ws->max_n : 1;
+
+    // Allocate memory
+    ws->consensus_matrix = (double*)malloc(n_size * n_size * sizeof(double));
+    ws->community_start = (int*)malloc((n_size + 1) * sizeof(int));
+    ws->community_members = (int*)malloc(n_size * sizeof(int));
+    ws->community_cursor = (int*)malloc(n_size * sizeof(int));
 
 }
 
 /* Functions for Consensus Clustering */
 
+// Add one application's co-assignments to the upper triangle of the
+// consensus matrix: every pair (i, j >= i) in the same community adds 1
+// (integer counts are exact in a double)
+static void accumulate_coassignment(struct consensus_workspace* ws, const int* row, int m) {
+
+    // Obtain workspace
+    double* counts = ws->consensus_matrix;
+    int* start = ws->community_start;
+    int* members = ws->community_members;
+    int* cursor = ws->community_cursor;
+
+    // Get number of communities (0-based labels)
+    int communities = max_int(row, m) + 1;
+
+    // Counting sort: members of each community in ascending order
+    memset(start, 0, (communities + 1) * sizeof(int));
+    for(int i = 0; i < m; i++) {
+        start[row[i] + 1]++;
+    }
+    for(int c = 0; c < communities; c++) {
+        start[c + 1] += start[c];
+    }
+    memcpy(cursor, start, communities * sizeof(int));
+    for(int i = 0; i < m; i++) {
+        members[cursor[row[i]]++] = i;
+    }
+
+    // Loop over communities
+    for(int c = 0; c < communities; c++) {
+
+        // Obtain end of community
+        int end = start[c + 1];
+
+        // Loop over pairs in the same community (i <= j)
+        for(int a = start[c]; a < end; a++) {
+
+            // Obtain row of the consensus matrix
+            double* counts_row = counts + (size_t) members[a] * m;
+
+            for(int b = a; b < end; b++) {
+                counts_row[members[b]] += 1.0;
+            }
+
+        }
+
+    }
+
+}
+
 // Standard application method (as `consensus_application`): apply Louvain
-// once per sub-seed
+// once per sub-seed. Each application is written to `ws->row` and folded
+// into what `method` needs (rather than keeping every application):
+//
+//   - "most_common": the distinct applications (`ws->distinct`)
+//   - "highest_modularity": the first maximum (`ws->selected_row`)
+//   - "iterative": co-assignment counts (`ws->consensus_matrix`) and the
+//     first application (`ws->selected_row`)
+//   - otherwise: the first application (`ws->selected_row`)
+//
+// `out_memberships` (may be NULL) receives every application
 static void consensus_application(
     struct consensus_workspace* ws, const double* network, int m,
-    double seed, double resolution, int lower_order
+    double seed, double resolution, int lower_order, int method,
+    double* out_memberships
 ) {
 
-    // Generate a reproducible sub-seed for each application
-    consensus_seeds(ws->seeds, ws->consensus_iter, seed);
+    // Obtain number of applications
+    int iter = ws->consensus_iter;
 
-    // Network-only work is done once and shared by every application
+    // Reproducible sub-seeds (as `reproducible_seeds()`): one draw of their
+    // own generator per application
+    xoshiro256_state seed_state;
+    seed_xoshiro256(&seed_state, seed_from_double(seed));
+
+    // Network-only work is done once and shared by every application;
+    // the context does not read `network` again (see `louvain.h`), so
+    // `network` may be the consensus matrix that is reset below
     struct louvain_ctx* ctx = louvain_ctx_create(network, m, resolution);
 
+    // Initialize what the method needs
+    if(method == CONSENSUS_ITERATIVE) {
+        memset(ws->consensus_matrix, 0, (size_t) m * m * sizeof(double));
+    } else if(method == CONSENSUS_MOST_COMMON) {
+        row_set_reset(&ws->distinct, m, iter);
+    }
+
+    // Initialize highest modularity
+    int best = -1;
+
     // Apply algorithm
-    for(int k = 0; k < ws->consensus_iter; k++) {
+    for(int k = 0; k < iter; k++) {
+
+        // Obtain sub-seed
+        double sub_seed = (double) next(&seed_state);
+
+        // Apply Louvain
         louvain_ctx_run(
-            ctx, ws->seeds[k], lower_order, 0 /* keep_levels */,
-            ws->memberships + (size_t) k * m, ws->modularities + k
+            ctx, sub_seed, lower_order, 0 /* keep_levels */,
+            ws->row, ws->modularities + k
         );
+
+        // Write application (as `t(nvapply(...))`, labels + 1)
+        if(out_memberships != NULL) {
+            for(int i = 0; i < m; i++) {
+                out_memberships[k + (size_t) i * iter] = (double) (ws->row[i] + 1);
+            }
+        }
+
+        // First application (the selection unless the method picks another)
+        if(k == 0) {
+            memcpy(ws->selected_row, ws->row, m * sizeof(int));
+        }
+
+        // Update the method's summary
+        if(method == CONSENSUS_MOST_COMMON) {
+
+            // Distinct applications
+            row_set_insert(&ws->distinct, ws->row, k);
+
+        } else if(method == CONSENSUS_HIGHEST_MODULARITY) {
+
+            // Highest modularity (first maximum, ignoring missing)
+            double Q = ws->modularities[k];
+            if(!ISNAN(Q) && (best < 0 || Q > ws->modularities[best])) {
+                best = k;
+                memcpy(ws->selected_row, ws->row, m * sizeof(int));
+            }
+
+        } else if(method == CONSENSUS_ITERATIVE) {
+
+            // Co-assignment counts
+            accumulate_coassignment(ws, ws->row, m);
+
+        }
+
     }
 
     // Free memory
@@ -256,15 +455,40 @@ static void consensus_application(
 
 }
 
+// Determine whether any node is connected (`node_strength != 0`)
+static int any_connected(const double* network, int m) {
+
+    // Loop over nodes
+    for(int i = 0; i < m; i++) {
+
+        // Compute node strength
+        double strength = 0.0;
+        const double* column = network + (size_t) i * m;
+        for(int j = 0; j < m; j++) {
+            strength += column[j];
+        }
+
+        // Check for connection
+        if(strength != 0) {
+            return 1;
+        }
+
+    }
+
+    // All nodes are unconnected
+    return 0;
+
+}
+
 // Consensus clustering
 int consensus_louvain(
     struct consensus_workspace* ws, const double* network, int m,
     double seed, double resolution, int lower_order, int method,
-    int* selected, int* iterations
+    int* selected, double* out_memberships, int* iterations
 ) {
 
     // Initialize iterators
-    int i, j, k;
+    int i, j;
 
     // Obtain number of applications
     int iter = ws->consensus_iter;
@@ -272,32 +496,16 @@ int consensus_louvain(
     // Initialize iterations
     *iterations = 1;
 
-    // Determine whether all nodes are unconnected (`node_strength == 0`)
-    int any_connected = 0;
-    for(i = 0; i < m && !any_connected; i++) {
-
-        // Compute node strength
-        double strength = 0.0;
-        const double* column = network + (size_t) i * m;
-        for(j = 0; j < m; j++) {
-            strength += column[j];
-        }
-
-        // Check for connection
-        any_connected = strength != 0;
-
-    }
-
     // Return for unconnected network
-    if(!any_connected) {
+    if(!any_connected(network, m)) {
         return 0;
     }
 
-    // Initialize selected application
-    int chosen = 0;
-
     // Iterative method
     if(method == CONSENSUS_ITERATIVE) {
+
+        // Allocate consensus matrix
+        ensure_iterative(ws);
 
         // Initialize network
         const double* current = network;
@@ -308,8 +516,11 @@ int consensus_louvain(
             // Each pass needs its own reproducible seed (`NULL` stays random)
             double pass_seed = ISNAN(seed) ? seed : seed + *iterations - 1;
 
-            // Apply algorithm
-            consensus_application(ws, current, m, pass_seed, resolution, lower_order);
+            // Apply algorithm (counts co-assignments in the consensus matrix)
+            consensus_application(
+                ws, current, m, pass_seed, resolution, lower_order, method,
+                out_memberships
+            );
 
             // Initialize consensus matrix and binary check
             double* consensus_matrix = ws->consensus_matrix;
@@ -319,15 +530,8 @@ int consensus_louvain(
             for(i = 0; i < m; i++) {
                 for(j = i; j < m; j++) {
 
-                    // Count co-assignments
-                    int count = 0;
-                    for(k = 0; k < iter; k++) {
-                        const int* row = ws->memberships + (size_t) k * m;
-                        count += row[i] == row[j];
-                    }
-
-                    // Divide by iterations
-                    double proportion = (double) count / (double) iter;
+                    // Divide co-assignments by iterations
+                    double proportion = consensus_matrix[(size_t) i * m + j] / (double) iter;
 
                     // Threshold values
                     if(proportion < ITERATIVE_THRESHOLD) {
@@ -351,62 +555,51 @@ int consensus_louvain(
             // Increase iterations
             (*iterations)++;
 
-            // Update network (if continuing)
-            memcpy(ws->network_buffer, consensus_matrix, (size_t) m * m * sizeof(double));
-            current = ws->network_buffer;
+            // Update network (the consensus matrix is only reset once the
+            // next pass's Louvain context has been created from it)
+            current = consensus_matrix;
 
             // Allow user to interrupt long-running consensus
             R_CheckUserInterrupt();
 
         }
 
-        // First application of the final pass
-        chosen = 0;
+        // First application of the final pass (`ws->selected_row`)
 
     } else {
 
         // Apply algorithm
-        consensus_application(ws, network, m, seed, resolution, lower_order);
+        consensus_application(
+            ws, network, m, seed, resolution, lower_order, method,
+            out_memberships
+        );
 
         // Most common method
         if(method == CONSENSUS_MOST_COMMON) {
 
-            // Obtain distinct solutions
-            int n_unique = distinct_rows(ws->memberships, iter, m, ws->first_row, ws->counts);
-
-            // Most frequent solution (first maximum)
+            // Most frequent solution (first maximum, in order of first
+            // appearance, as `count_table()` + `which.max()`)
+            const struct row_set* distinct = &ws->distinct;
             int best = 0;
-            for(k = 1; k < n_unique; k++) {
-                if(ws->counts[k] > ws->counts[best]) {
+            for(int k = 1; k < distinct->n_unique; k++) {
+                if(distinct->counts[k] > distinct->counts[best]) {
                     best = k;
                 }
             }
 
             // Set selected application
-            chosen = ws->first_row[best];
-
-        } else if(method == CONSENSUS_HIGHEST_MODULARITY) { // Highest modularity method
-
-            // Highest modularity (first maximum, ignoring missing)
-            int best = -1;
-            for(k = 0; k < iter; k++) {
-                double Q = ws->modularities[k];
-                if(!ISNAN(Q) && (best < 0 || Q > ws->modularities[best])) {
-                    best = k;
-                }
-            }
-
-            // Set selected application
-            chosen = best < 0 ? 0 : best;
+            memcpy(ws->selected_row, distinct->rows + (size_t) best * m, m * sizeof(int));
 
         }
+
+        // "highest_modularity" was selected during the applications;
+        // otherwise the first application is selected
 
     }
 
     // Set selected solution (1-based Louvain labels, as R receives them)
-    const int* row = ws->memberships + (size_t) chosen * m;
     for(i = 0; i < m; i++) {
-        selected[i] = row[i] + 1;
+        selected[i] = ws->selected_row[i] + 1;
     }
 
     // Return connected
@@ -417,18 +610,37 @@ int consensus_louvain(
 // `r_method`: 0 = "most_common", 1 = "highest_modularity",
 // 2 = "iterative", 3 = memberships only ("lowest_tefi")
 // `r_seed`: `NA` for `seed = NULL`
+// `r_return_memberships`: whether to return every application (skipped
+// when R only needs the selected solution)
 SEXP r_louvain_consensus(
     SEXP r_network, SEXP r_resolution, SEXP r_seed, SEXP r_lower_order,
-    SEXP r_consensus_iter, SEXP r_method
+    SEXP r_consensus_iter, SEXP r_method, SEXP r_return_memberships
 ) {
 
     // Obtain columns and arguments
     int m = ncols(r_network);
     int iter = asInteger(r_consensus_iter);
     int method = asInteger(r_method);
+    const double* network = REAL(r_network);
+
+    // Every application is returned for every method but "iterative"
+    int return_memberships = asLogical(r_return_memberships) == TRUE &&
+        method != CONSENSUS_ITERATIVE && any_connected(network, m);
 
     // Initialize iterations
     int iterations = 1;
+
+    // Create R output list
+    int n_protect = 0;
+    SEXP r_output = PROTECT(allocVector(VECSXP, 4)); n_protect++;
+
+    // Allocate every application as an R matrix (written in place)
+    double* out_memberships = NULL;
+    if(return_memberships) {
+        SEXP r_memberships = PROTECT(allocMatrix(REALSXP, iter, m)); n_protect++;
+        SET_VECTOR_ELT(r_output, 1, r_memberships);
+        out_memberships = REAL(r_memberships);
+    }
 
     // Initialize workspace and selected solution
     struct consensus_workspace* ws = consensus_workspace_create(m, iter);
@@ -436,13 +648,10 @@ SEXP r_louvain_consensus(
 
     // Call the C function
     int connected = consensus_louvain(
-        ws, REAL(r_network), m, asReal(r_seed), asReal(r_resolution),
-        asInteger(r_lower_order), method, selected, &iterations
+        ws, network, m, asReal(r_seed), asReal(r_resolution),
+        asInteger(r_lower_order), method, selected, out_memberships,
+        &iterations
     );
-
-    // Create R output list
-    int n_protect = 0;
-    SEXP r_output = PROTECT(allocVector(VECSXP, 4)); n_protect++;
 
     // Convert the selected solution to an R numeric vector
     SEXP r_selected = PROTECT(allocVector(REALSXP, m)); n_protect++;
@@ -450,23 +659,6 @@ SEXP r_louvain_consensus(
         REAL(r_selected)[i] = connected ? (double) selected[i] : NA_REAL;
     }
     SET_VECTOR_ELT(r_output, 0, r_selected);
-
-    // Convert every application to an R matrix (as `t(nvapply(...))`)
-    if(connected && method != CONSENSUS_ITERATIVE) {
-
-        SEXP r_memberships = PROTECT(allocMatrix(REALSXP, iter, m)); n_protect++;
-        double* output = REAL(r_memberships);
-
-        for(int k = 0; k < iter; k++) {
-            const int* row = ws->memberships + (size_t) k * m;
-            for(int i = 0; i < m; i++) {
-                output[k + (size_t) i * iter] = (double) (row[i] + 1);
-            }
-        }
-
-        SET_VECTOR_ELT(r_output, 1, r_memberships);
-
-    }
 
     // Convert the modularities to an R numeric vector ("highest_modularity")
     if(connected && method == CONSENSUS_HIGHEST_MODULARITY) {

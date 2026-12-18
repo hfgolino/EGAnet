@@ -74,10 +74,13 @@
        skipping them is exact.
      - The modularity of the all-singletons membership (the start of
        every level) only involves the diagonal: O(cols).
-     - Aggregating the original network into a higher-order network
-       uses its adjacency list (diagonal first, then neighbors j > i in
-       ascending order, as a dense upper-triangle scan); skipped entries
-       are exact zeros, and x + 0.0 == x.
+     - Aggregating a network (the original or a higher-order one) into
+       a higher-order network uses its adjacency list (diagonal first,
+       then neighbors j > i in ascending order, as a dense upper-triangle
+       scan); skipped entries are exact zeros, and x + 0.0 == x. Since the
+       adjacency list and a copy of the diagonal hold everything it reads,
+       a higher-order network is aggregated in place (no second n x n
+       buffer).
 
    Updated 18.12.2026 */
 
@@ -352,11 +355,14 @@ struct louvain_ctx {
     int* touched_epoch;          // epoch stamp of each community
     int* touched;                // communities seen for the current node
     double* sums;                // column sums of a higher-order network
-    double* higher_order;        // higher-order network (level 2+)
-    double* higher_order_buffer; // aggregation scratch inside `main_louvain`
+    double* diag_level;          // diagonal of a higher-order network
+    double* higher_order;        // higher-order network (level 2+), grown
+                                 // on demand to (communities)^2
+    size_t higher_order_size;    // allocated doubles of `higher_order`
     struct adjacency_list adj_level; // adjacency list of a higher-order network
 
-    // Valid levels of the last run (row-major) and their modularity
+    // Valid levels of the last run (row-major) and their modularity --
+    // `levels` is only allocated once a run asks for `keep_levels`
     int* levels;
     double* level_modularity;
 
@@ -470,28 +476,31 @@ static double original_modularity(struct louvain_ctx* ctx, const int* membership
 
 }
 
-// Higher-order network of the original network (from its adjacency list):
-// the same additions, in the same order, as a dense upper-triangle scan
-static int original_higher_order(struct louvain_ctx* ctx, const int* membership, double* higher_order) {
-
-    // Obtain context values
-    int n = ctx->n;
-    const struct adjacency_list* adj = &ctx->adj0;
+// Higher-order network from an adjacency list and its diagonal: the same
+// additions, in the same order, as a dense upper-triangle scan (diagonal
+// first, then neighbors j > i in ascending order); the entries it skips are
+// exact zeros, and x + 0.0 == x. `adj` and `diag` must not share memory with
+// `higher_order`, which may be the (no longer needed) network they came from
+static int aggregate_from_adjacency(
+    const struct adjacency_list* adj, const double* diag,
+    const int* membership, int cols, double* higher_order
+) {
 
     // Get number of communities
-    int number = maximum_membership(membership, n) + 1;
+    int number = maximum_membership(membership, cols) + 1;
 
     // Initialize higher-order network
     memset(higher_order, 0, (size_t) number * number * sizeof(double));
 
     // Populate network
-    for(int i = 0; i < n; i++) {
+    for(int i = 0; i < cols; i++) {
 
         // Obtain membership
         int membership_i = membership[i];
 
-        // Diagonal edge first (j == i)
-        higher_order[(size_t) membership_i * number + membership_i] += ctx->diag0[i];
+        // Diagonal edge first (j == i): a self-loop appears once in the full
+        // matrix, whereas an off-diagonal entry stands for both directions
+        higher_order[(size_t) membership_i * number + membership_i] += diag[i];
 
         // Then neighbors j > i in ascending order
         for(int e = adj->row_start[i]; e < adj->row_start[i + 1]; e++) {
@@ -509,45 +518,6 @@ static int original_higher_order(struct louvain_ctx* ctx, const int* membership,
             double edge = adj->weights[e];
             higher_order[(size_t) membership_i * number + membership_j] += edge;
             higher_order[(size_t) membership_j * number + membership_i] += edge;
-
-        }
-
-    }
-
-    // Return number of communities
-    return number;
-
-}
-
-// Higher-order network of an aggregated (dense) network
-static int dense_higher_order(const double* network, const int* membership, int cols, double* higher_order) {
-
-    // Get number of communities
-    int number = maximum_membership(membership, cols) + 1;
-
-    // Initialize higher-order network
-    memset(higher_order, 0, (size_t) number * number * sizeof(double));
-
-    // Populate network
-    for(int i = 0; i < cols; i++) {
-
-        // Obtain row
-        const double* row = network + (size_t) i * cols;
-
-        for(int j = i; j < cols; j++) {
-
-            // Obtain edge
-            double edge = row[j];
-
-            // Add edge to current position of memberships
-            higher_order[(size_t) membership[i] * number + membership[j]] += edge;
-
-            // A diagonal entry (a self-loop of an aggregated community) appears
-            // once in the full matrix, whereas an off-diagonal entry stands for
-            // both directions
-            if(i != j) {
-                higher_order[(size_t) membership[j] * number + membership[i]] += edge;
-            }
 
         }
 
@@ -758,12 +728,15 @@ static void main_louvain(
                     membership_copy[j] = membership[membership_copy[j]];
                 }
 
-                // Obtain new higher-order network (into the buffer, then
-                // back into `network`)
-                int number = dense_higher_order(
-                    network, membership, cols, ctx->higher_order_buffer
+                // Obtain new higher-order network, in place: the adjacency
+                // list (built from `network`) and a copy of the diagonal
+                // hold everything the aggregation reads
+                for(i = 0; i < cols; i++) {
+                    ctx->diag_level[i] = network[(size_t) i * cols + i];
+                }
+                int number = aggregate_from_adjacency(
+                    adj, ctx->diag_level, membership, cols, network
                 );
-                memcpy(network, ctx->higher_order_buffer, (size_t) number * number * sizeof(double));
 
                 // Update number of nodes
                 cols = number;
@@ -856,7 +829,6 @@ struct louvain_ctx* louvain_ctx_create(const double* network, int n, double reso
 
     // Sizes (at least one element)
     size_t n_size = n > 0 ? (size_t) n : 1;
-    size_t n2_size = (size_t) n * n > 0 ? (size_t) n * n : 1;
 
     // Allocate workspace
     ctx->membership_copy = (int*)calloc(n_size, sizeof(int));
@@ -871,9 +843,7 @@ struct louvain_ctx* louvain_ctx_create(const double* network, int n, double reso
     ctx->touched_epoch = (int*)malloc(n_size * sizeof(int));
     ctx->touched = (int*)malloc(n_size * sizeof(int));
     ctx->sums = (double*)malloc(n_size * sizeof(double));
-    ctx->higher_order = (double*)malloc(n2_size * sizeof(double));
-    ctx->higher_order_buffer = (double*)malloc(n2_size * sizeof(double));
-    ctx->levels = (int*)malloc(n2_size * sizeof(int));
+    ctx->diag_level = (double*)malloc(n_size * sizeof(double));
     ctx->level_modularity = (double*)malloc(n_size * sizeof(double));
 
     // Compute column sums and total weight
@@ -953,8 +923,8 @@ void louvain_ctx_free(struct louvain_ctx* ctx) {
     free(ctx->touched_epoch);
     free(ctx->touched);
     free(ctx->sums);
+    free(ctx->diag_level);
     free(ctx->higher_order);
-    free(ctx->higher_order_buffer);
     free(ctx->levels);
     free(ctx->level_modularity);
 
@@ -987,6 +957,11 @@ int louvain_ctx_run(
     }
     xoshiro256_state rng_state;
     seed_xoshiro256(&rng_state, seed_value);
+
+    // Allocate level storage on first request (only `r_louvain` keeps levels)
+    if(keep_levels && ctx->levels == NULL) {
+        ctx->levels = (int*)malloc(((size_t) n * n > 0 ? (size_t) n * n : 1) * sizeof(int));
+    }
 
     // Initialize membership
     int* membership_copy = ctx->membership_copy;
@@ -1027,8 +1002,19 @@ int louvain_ctx_run(
         // Allow user to interrupt long-running optimization
         R_CheckUserInterrupt();
 
+        // Ensure space for the higher-order network (communities^2; later
+        // levels only shrink, so they aggregate in place)
+        size_t needed = (size_t) (max_communities + 1) * (max_communities + 1);
+        if(needed > ctx->higher_order_size) {
+            free(ctx->higher_order);
+            ctx->higher_order = (double*)malloc(needed * sizeof(double));
+            ctx->higher_order_size = needed;
+        }
+
         // Obtain higher-order network
-        int number = original_higher_order(ctx, membership_copy, ctx->higher_order);
+        int number = aggregate_from_adjacency(
+            &ctx->adj0, ctx->diag0, membership_copy, n, ctx->higher_order
+        );
 
         // Compute total weight and modularity of the identity membership
         double total = column_sums(ctx->higher_order, number, ctx->sums);
