@@ -11,7 +11,7 @@
 #' @param EII A \code{\link[EGAnet]{ergoInfo}} object
 #' used to estimate the Empirical Ergodicity Information Index
 #' or the estimated value of EII estimated using the \code{\link[EGAnet]{ergoInfo}}
-#' function. Inherits \code{use} from \code{\link[EGAnet]{ergoInfo}}.
+#' function. Inherits \code{use} and \code{shuffles} from \code{\link[EGAnet]{ergoInfo}}.
 #' If no \code{\link[EGAnet]{ergoInfo}} object is provided, then it is estimated
 #'
 #' @param use Character (length = 1).
@@ -52,6 +52,15 @@
 #' Should progress be displayed?
 #' Defaults to \code{TRUE}.
 #' Set to \code{FALSE} to not display progress
+#'
+#' @param seed Numeric (length = 1).
+#' Defaults to \code{NULL} or random results.
+#' Set for reproducible results, which do not depend on \code{ncores}.
+#' If \code{EII} is not provided, then \code{seed} is also used to estimate it.
+#' To reproduce a result with \code{EII} provided, set \code{seed} in
+#' \code{\link[EGAnet]{ergoInfo}} as well.
+#' See \href{https://r-ega.net/articles/reproducibility-prng.html}{Reproducibility and PRNG}
+#' for more details on random number generation in \code{\link{EGAnet}}
 #'
 #' @details In traditional bootstrap sampling, individual participants are resampled
 #' with replacement from the empirical sample. This process is time consuming
@@ -137,11 +146,11 @@
 #'
 #' \item{boot.ergoInfo}{The values of the Ergodicity Information Index obtained in the bootstrap}
 #'
-#' \item{p.value}{The two-sided \emph{p}-value of the bootstrap test for the Ergodicity Information Index.
-#' The null hypothesis is that the empirical Ergodicity Information index is equal to or greater than the expected value of the EII
+#' \item{p.value}{The one-sided \emph{p}-value of the bootstrap test for the Ergodicity Information Index:
+#' the proportion of values (the bootstrap values and the empirical value itself) that are less than
+#' or equal to the empirical Ergodicity Information Index.
+#' The null hypothesis is that the empirical Ergodicity Information Index is equal to or greater than the expected value of the EII
 #' with small variation in the population structure}
-#'
-#' \item{effect}{Indicates wheter the empirical EII is greater or less then the bootstrap distribution of EII.}
 #'
 #' \item{interpretation}{How you can interpret the result of the test in plain English}
 #'
@@ -157,11 +166,11 @@
 #'
 #' @export
 # Bootstrap Test for the Ergodicity Information Index
-# Updated 27.07.2024
+# Updated 30.11.2026
 boot.ergoInfo <- function(
     dynEGA.object, EII,
     use = c("edge.list", "unweighted", "weighted"),
-    shuffles = 5000, iter = 100, ncores, verbose = TRUE
+    shuffles = 5000, iter = 100, ncores, verbose = TRUE, seed = NULL
 ){
 
   # Check for missing arguments (argument, default, function)
@@ -169,11 +178,11 @@ boot.ergoInfo <- function(
   if(missing(ncores)){ncores <- ceiling(parallel::detectCores() / 2)}
 
   # Argument errors
-  boot.ergoInfo_errors(dynEGA.object, shuffles, iter, ncores, verbose)
+  boot.ergoInfo_errors(dynEGA.object, shuffles, iter, ncores, verbose, seed)
 
   # Check for EII
   if(missing(EII)){ # If missing, then compute it
-    EII <- ergoInfo(dynEGA.object, use = use, shuffles = shuffles)$EII
+    EII <- ergoInfo(dynEGA.object, use = use, shuffles = shuffles, seed = seed)$EII
   }else if(is(EII, "EII")){
 
     # Get attributes
@@ -206,25 +215,42 @@ boot.ergoInfo <- function(
   # Set class
   class(scramble_dynEGA) <- "dynEGA"
 
+  # One seed per bootstrap iteration, generated before parallelization so
+  # that results do not depend on `ncores` (random when `seed` is `NULL`)
+  iteration_seeds <- reproducible_seeds(iter, seed)
+
+  # Sequence of individuals
+  individual_sequence <- seq_along(individual_networks)
+
   # Get scrambled EII
   EII_values <- unlist(
     parallel_process(
-      iterations = iter,
-      FUN = function(iteration){
+      iterations = iter, datalist = iteration_seeds,
+      FUN = function(iteration_seed){
+
+        # One seed for each individual's scramble and one for `ergoInfo`
+        seeds <- reproducible_seeds(
+          length(individual_sequence) + 1, iteration_seed
+        )
 
         # Population individuals
         scramble_dynEGA$dynEGA$individual <- lapply(
-          individual_networks, function(individual_network){
+          individual_sequence, function(i){
             list(
               network = network_scramble(
-                population_network, individual_network
+                population_network, individual_networks[[i]], seed = seeds[i]
               )
             )
           }
         )
 
         # Return EII
-        return(ergoInfo(scramble_dynEGA, use = use, shuffles = shuffles)$EII)
+        return(
+          ergoInfo(
+            scramble_dynEGA, use = use, shuffles = shuffles,
+            seed = seeds[length(seeds)]
+          )$EII
+        )
 
       },
       # Parallelization settings
@@ -287,8 +313,8 @@ boot.ergoInfo <- function(
 
 #' @noRd
 # Errors ----
-# Updated 12.11.2023
-boot.ergoInfo_errors <- function(dynEGA.object, shuffle, iter, ncores, verbose)
+# Updated 30.11.2026
+boot.ergoInfo_errors <- function(dynEGA.object, shuffle, iter, ncores, verbose, seed)
 {
 
   # 'dynEGA.object' errors ("dynEGA.ind.pop" defunct to legacy)
@@ -314,6 +340,13 @@ boot.ergoInfo_errors <- function(dynEGA.object, shuffle, iter, ncores, verbose)
   # 'verbose' errors
   length_error(verbose, 1, "boot.ergoInfo")
   typeof_error(verbose, "logical", "boot.ergoInfo")
+
+  # 'seed' errors
+  if(!is.null(seed)){
+    length_error(seed, 1, "boot.ergoInfo")
+    typeof_error(seed, "numeric", "boot.ergoInfo")
+    range_error(seed, c(0, Inf), "boot.ergoInfo")
+  }
 
 }
 

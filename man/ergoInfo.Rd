@@ -7,11 +7,14 @@
 ergoInfo(
   dynEGA.object,
   use = c("edge.list", "unweighted", "weighted"),
-  shuffles = 5000
+  shuffles = 5000,
+  seed = NULL
 )
 }
 \arguments{
-\item{dynEGA.object}{A \code{\link[EGAnet]{dynEGA.ind.pop}} object}
+\item{dynEGA.object}{A \code{\link[EGAnet]{dynEGA}} or a
+\code{\link[EGAnet]{dynEGA.ind.pop}} object. If a \code{\link[EGAnet]{dynEGA}}
+object, then \code{level = c("individual", "population")} is required}
 
 \item{use}{Character (length = 1).
 A string indicating what network element will be used
@@ -33,21 +36,27 @@ transformed network. 0 = edge absent and 1 = edge present
 \item{shuffles}{Numeric.
 Number of shuffles used to compute the Kolmogorov complexity.
 Defaults to \code{5000}}
+
+\item{seed}{Numeric (length = 1).
+Defaults to \code{NULL} or random results.
+Set for reproducible results.
+See \href{https://r-ega.net/articles/reproducibility-prng.html}{Reproducibility and PRNG}
+for more details on random number generation in \code{\link{EGAnet}}}
 }
 \value{
 Returns a list containing:
 
-\item{PrimeWeight}{The prime-weight encoding of the individual networks}
+\item{KComp}{The Kolmogorov complexity of the encoded individual networks}
 
-\item{PrimeWeight.pop}{The prime-weight encoding of the population network}
-
-\item{Kcomp}{The Kolmogorov complexity of the prime-weight encoded individual networks}
-
-\item{Kcomp.pop}{The Kolmogorov complexity of the prime-weight encoded population network}
-
-\item{complexity}{The complexity metric proposed by Santora and Nicosia (2020)}
+\item{KComp.pop}{The Kolmogorov complexity of the encoded population network}
 
 \item{EII}{The Ergodicity Information Index}
+
+\item{PrimeWeight}{The prime-weight encoding of the individual networks
+(not returned when \code{use = "edge.list"})}
+
+\item{PrimeWeight.pop}{The encoding of the population network
+(not returned when \code{use = "edge.list"})}
 }
 \description{
 Computes the Ergodicity Information Index

@@ -326,7 +326,9 @@ rnorm_ziggurat <- function(n, seed = NULL)
 # Louvain community detection ----
 # {EGAnet}'s own C implementation of (unsigned) modularity Louvain
 # (see `src/louvain.c`), replacing `igraph::cluster_louvain` in
-# `community.detection` and `community.consensus`. Node shuffling
+# `community.detection` (`community.consensus` and `community.prism`
+# apply the same C implementation through `src/consensus.c`, and
+# the legacy `r_community.consensus` calls this function). Node shuffling
 # uses xoshiro256++ (like the rest of {EGAnet}'s reproducible random
 # generation), so -- unlike `igraph::cluster_louvain`, which draws on
 # R's global RNG -- results are a pure function of `network`,
@@ -338,7 +340,7 @@ rnorm_ziggurat <- function(n, seed = NULL)
 # full multilevel aggregation to convergence) -- only that single,
 # requested level is returned, as `membership` (vector) and
 # `modularity` (scalar)
-# Updated 26.07.2026
+# Updated 18.12.2026
 louvain <- function(graph, resolution = 1, seed = NULL, order = c("higher", "lower"), ...)
 {
 
@@ -2438,8 +2440,8 @@ sparse_network <- function(network)
 
 #' @noRd
 # Scramble networks ----
-# Updated 11.11.2023
-network_scramble <- function(base, comparison)
+# Updated 30.11.2026
+network_scramble <- function(base, comparison, seed = NULL)
 {
 
   # Get sparse networks
@@ -2456,8 +2458,11 @@ network_scramble <- function(base, comparison)
   # Get unique indices in comparison
   unique_index <- !base_edges & comparison_edges
 
-  # Assign edges
-  base_sparse$weight[-shuffle(which(base_edges), shared_total)] <- 0
+  # Get random base edges to keep (as many as are shared)
+  keep_index <- shuffle(which(base_edges), shared_total, seed = seed)
+
+  # Assign edges (`%in%` removes all base edges when none are shared)
+  base_sparse$weight[!seq_along(base_edges) %in% keep_index] <- 0
   base_sparse$weight[unique_index] <- comparison_sparse$weight[unique_index]
 
   # Remove zero edges from equivalent
