@@ -104,7 +104,7 @@
 #' @export
 #'
 # Pairwise Resolution Iteration via Subgraph Modularity ----
-# Updated 02.09.2026
+# Updated 18.12.2026
 community.prism <- function(
     network, algorithm = c(
       "edge_betweenness", "fast_greedy",
@@ -122,12 +122,49 @@ community.prism <- function(
   # Check for missing arguments (argument, default, function)
   algorithm <- set_default(algorithm, "louvain", community.detection)
 
+  # Louvain consensus method (as in `community.consensus`)
+  consensus.method <- swiftelse(
+    is.null(ellipse[["consensus.method"]]), "most_common", ellipse[["consensus.method"]]
+  )
+  consensus.method <- set_default(consensus.method, "most_common", community.consensus)
+
+  # Only Louvain consensus is implemented in C (see `src/prism.c`);
+  # every other algorithm (and "lowest_tefi", which needs a correlation
+  # matrix for each subgraph) uses the R version in `R_versions.R`
+  if(
+    !is.character(algorithm) || algorithm != "louvain" ||
+    consensus.method == "lowest_tefi"
+  ){
+    return(
+      r_community.prism(
+        network = network, algorithm = algorithm,
+        allow.singleton = allow.singleton, seed = seed, ...
+      )
+    )
+  }
+
   # 'seed' errors
   if(!is.null(seed)){
     length_error(seed, 1, "community.prism")
     typeof_error(seed, "numeric", "community.prism")
     range_error(seed, c(0, Inf), "community.prism")
   }
+
+  # Consensus arguments (defaults of `community.consensus`)
+  order <- swiftelse(is.null(ellipse[["order"]]), "higher", ellipse[["order"]])
+  order <- set_default(order, "higher", community.consensus)
+  resolution <- swiftelse(is.null(ellipse[["resolution"]]), 1, ellipse[["resolution"]])
+  consensus.iter <- swiftelse(is.null(ellipse[["consensus.iter"]]), 1000, ellipse[["consensus.iter"]])
+
+  # 'resolution' errors
+  length_error(resolution, 1, "community.prism")
+  typeof_error(resolution, "numeric", "community.prism")
+  range_error(resolution, c(0, Inf), "community.prism")
+
+  # 'consensus.iter' errors
+  length_error(consensus.iter, 1, "community.prism")
+  typeof_error(consensus.iter, "numeric", "community.prism")
+  range_error(consensus.iter, c(1, Inf), "community.prism")
 
   # Check for {igraph} network
   if(is(network, "igraph")){
@@ -152,190 +189,30 @@ community.prism <- function(
     names = original_node_names
   )
 
-  # Check for empty network
-  if(all(!include)){
+  # Check for at least one connected node
+  if(any(include)){
 
-    # Add methods to membership attributes
-    attr(final_wc, "methods") <- list(
-      algorithm = obtain_algorithm_name(algorithm),
-      objective_function = ellipse$objective_function
-      # `objective_function` will be NULL unless it's there!
+    # Compute PRISM memberships in C (see `src/prism.c`); the original
+    # R implementation is kept as `r_community.prism` (see `R_versions.R`)
+    # and gives identical results for the same `seed`
+    final_wc[include] <- .Call(
+      "r_prism",
+      network[include, include, drop = FALSE] * 1, # ensure double storage
+      as.double(swiftelse(is.null(seed), NA, seed)), # `NA` = `NULL`
+      as.double(resolution),
+      as.integer(order == "lower"),
+      as.integer(consensus.iter),
+      switch(
+        consensus.method,
+        "most_common" = 0L,
+        "highest_modularity" = 1L,
+        "iterative" = 2L
+      ),
+      as.logical(allow.singleton),
+      PACKAGE = "EGAnet"
     )
 
-    # Make memberships have S3 class
-    class(final_wc) <- "EGA.community"
-
-    # Return memberships
-    return(final_wc)
-
   }
-
-  # Update network
-  network <- network[include, include]
-
-  # Set algorithm
-  algorithm_FUN <- switch(
-    algorithm,
-    "louvain" = community.consensus,
-    community.detection
-  )
-
-  # Estimate initial memberships
-  wc <- algorithm_FUN(network, allow.singleton = TRUE, seed = seed, ...)
-
-  # Set node names
-  node_names <- names(wc)
-
-  # Set while loop
-  while(TRUE){
-
-    # Set updated and previous memberships
-    updated_wc <- previous_wc <- wc
-
-    # Number of clusters
-    n_clusters <- unique_length(wc)
-    seq_clusters <- seq_len(n_clusters)
-
-    # Initialize gain
-    gain <- -Inf
-
-    # Store results
-    gain_matrix <- matrix(0, nrow = n_clusters, ncol = n_clusters)
-
-    # Store results
-    store <- lapply(seq_clusters, function(x){
-      vector("list", n_clusters)
-    })
-
-    # Set indices
-    indices <- lapply(seq_clusters, function(i){
-      which(wc == seq_clusters[i])
-    })
-
-    # Loop over target
-    for(i in seq_clusters){
-
-      # Loop over comparator
-      for(j in seq_clusters){
-
-        # Set index of pairwise clusters
-        index <- swiftelse(i != j, c(indices[[i]], indices[[j]]), indices[[i]])
-
-        # Set subgraph and membership
-        subgraph <- network[index, index]
-
-        # Check for whether the network is a matrix
-        if(!is.matrix(subgraph)){
-          break
-        }
-
-        # Estimate subgraph membership
-        subgraph_wc <- algorithm_FUN(
-          subgraph, allow.singleton = TRUE, seed = seed, ...
-        )
-
-        # Compute modularity gain
-        gain <- modularity(subgraph, subgraph_wc) - modularity(subgraph, wc[index])
-
-        # Check for any gain
-        if(is.na(gain) || (gain < 1e-08)){
-          break
-        }
-
-        # Update gain matrix
-        gain_matrix[i,j] <- gain
-
-        # Store memberships
-        store[[i]][[j]] <- reindex_memberships(subgraph_wc[node_names[indices[[i]]]])
-
-      }
-
-    }
-
-    # Check for consistent gains
-    expand_index <- which(rowSums(gain_matrix > 0) == n_clusters)
-
-    # Check for no expansion
-    if(length(expand_index) == 0){
-      break
-    }
-
-    # Loop over to expand
-    for(index in expand_index){
-
-      # Obtain clusters
-      expansion <- count_table(do.call(rbind, store[[index]]))
-      ordered <- expansion[order(expansion$Value, decreasing = TRUE),]
-
-      # Maximum counts
-      max_counts <- ordered$Value == max(ordered$Value)
-
-      # Check for ties
-      if(sum(max_counts) > 1){
-
-        # Obtain solutions
-        solutions <- ordered[max_counts, -dim(ordered)[2]]
-
-        # Obtain modularity from solutions
-        wc_index <- na.omit(wc == index)
-        Qs <- apply(solutions, 1, modularity, network = network[wc_index, wc_index])
-
-        # Use highest modularity gain
-        new_wc <- solutions[which.max(Qs),]
-
-      }else{
-
-        # Use most common
-        new_wc <- ordered[1, -dim(expansion)[2]]
-
-      }
-
-      # Update memberships
-      updated_wc[names(new_wc)] <- as.numeric(n_clusters + new_wc)
-      updated_wc <- reindex_memberships(updated_wc)
-      n_clusters <- unique_length(updated_wc)
-
-    }
-
-    # Check that there was an update
-    if(all(updated_wc == previous_wc)){
-      break
-    }
-
-    # Update memberships
-    wc <- updated_wc
-
-  }
-
-  # Check singleton behavior
-  if(!allow.singleton){
-
-    # Determine whether there are any singleton communities
-    membership_frequency <- fast_table(wc)
-
-    # Singletons
-    singletons <- membership_frequency == 1
-
-    # Check for frequencies equal to one
-    if(any(singletons)){
-
-      # Identify communities
-      singleton_communities <- as.numeric(
-        names(membership_frequency)[singletons]
-      )
-
-      # Set values to NA
-      wc[wc %in% singleton_communities] <- NA
-
-    }
-
-    # Reindex memberships
-    wc <- reindex_memberships(wc)
-
-  }
-
-  # Set memberships
-  final_wc[include] <- wc
 
   # Add methods to membership attributes
   attr(final_wc, "methods") <- list(

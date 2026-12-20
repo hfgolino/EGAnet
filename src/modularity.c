@@ -1,4 +1,5 @@
-/* Vendored verbatim from {EGAnet}'s src/modularity.c (same author). */
+/* Signed modularity (Gomez et al., 2009), used by `modularity()` (see
+   src/signed_modularity.c) and `community.prism()` (see src/prism.c) */
 
 #include <stdlib.h>
 #include <R.h>
