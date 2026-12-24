@@ -22,6 +22,8 @@ WEBSITE: https://r-ega.net
 
 +	FIX: `edge.size` and `labels` reset to defaults in `hierEGA` and `invariance`; `hierEGA` second plot dropped user arguments; `dynEGA.Individual` and `compare.EGA.plots` did not forward user arguments to comparison plots
 
++	FIX: `EGA` and `bootEGA` documented `corr = "cosine"` but stopped with "Invalid argument" because the internal unidimensional check (`community.unidimensional`) did not accept `"cosine"` (#178)
+
 +	FIX: `boot.ergoInfo` replicates kept every population edge for individuals sharing no edges with the population (`network_scramble` indexed with an empty negative index)
 
 +	UPDATE: `node.shape` (and `shape`) now changes the node shape rather than being silently ignored; legend keys match the node shapes
