@@ -724,7 +724,7 @@ print.invariance <- function(x, pairs = list(), ...)
     )
 
     # Print "as-is" results
-    print(x$results[[pair]])
+    print_table(x$results[[pair]])
 
     # Add breakspace
     cat("----\n")

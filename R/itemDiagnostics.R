@@ -229,7 +229,7 @@ print.itemDiagnostics <- function(x, ...)
   colnames(x$diagnostics) <- NULL
 
   # Print diagnostics
-  print(x$diagnostics)
+  print_table(x$diagnostics)
 
   # Collect diagnostics
   diagnostics <- strsplit(trimws(as.matrix(x$diagnostics)), split = " ")

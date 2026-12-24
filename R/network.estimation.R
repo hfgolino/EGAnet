@@ -592,7 +592,7 @@ print.EGA.network <- function(x, ...)
     ), ncol = 4,
     colnames = c("M", "SD", "Min", "Max")
   )
-  print(print_df, quote = FALSE, row.names = FALSE)
+  print_table(print_df, quote = FALSE, row.names = FALSE)
 
 }
 

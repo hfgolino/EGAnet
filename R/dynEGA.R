@@ -1030,7 +1030,7 @@ print.dynEGA.Individual <- function(x, ...)
   colnames(frequency_df) <- NULL
   row.names(frequency_df) <- c("", "Frequency: ")
   # Finally, print
-  print(frequency_df)
+  print_table(frequency_df)
   
 }
 

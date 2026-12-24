@@ -836,7 +836,7 @@ print.bootEGA <- function(x, ...)
     colnames(frequency_df) <- NULL
     row.names(frequency_df) <- c("", "Frequency: ")
     # Finally, print
-    print(frequency_df)
+    print_table(frequency_df)
 
     # Print summary table
     cat(
@@ -876,7 +876,7 @@ print.bootEGA <- function(x, ...)
     colnames(frequency_df) <- NULL
     row.names(frequency_df) <- c("", "Frequency: ")
     # Finally, print
-    print(frequency_df)
+    print_table(frequency_df)
 
     # Print summary table
     cat(
@@ -970,7 +970,7 @@ print.bootEGA <- function(x, ...)
     colnames(frequency_df) <- NULL
     row.names(frequency_df) <- c("", "Frequency: ")
     # Finally, print
-    print(frequency_df)
+    print_table(frequency_df)
 
     # Print summary table
     cat(

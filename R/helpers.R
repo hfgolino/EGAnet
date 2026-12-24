@@ -2821,7 +2821,7 @@ adapt.a <- function (test = c("anova","chisq","cor","one.sample","two.sample","p
 
 #' @noRd
 # OS and System Check ----
-# Updated 28.11.2023
+# Updated 24.12.2026
 system.check <- function()
 {
 
@@ -2831,16 +2831,33 @@ system.check <- function()
   # Get RStudio usage
   RSTUDIO <- swiftelse(Sys.getenv("RSTUDIO") == "1", TRUE, FALSE)
 
+  # Styled text uses escape codes that documents cannot display
+  # (LaTeX stops with an error), so turn it off when knitting
+  KNITTING <- isTRUE(getOption("knitr.in.progress"))
+
   # Return list
   return(
     list(
       OS = OS,
       R = paste0(R.version$major, ".", R.version$minor),
       RSTUDIO = RSTUDIO,
-      TEXT = swiftelse(!RSTUDIO & OS != "linux", FALSE, TRUE)
+      TEXT = !KNITTING && (RSTUDIO || OS == "linux")
     )
   )
 
+}
+
+#' @noRd
+# Print data frame as text ----
+# For data frames printed inside of S3 print methods
+#
+# RStudio notebooks replace the registered `print` method for data frames
+# with one that displays them as separate tables, which splits up the
+# output (see #146); calling the method by name keeps everything together
+# Updated 24.12.2026
+print_table <- function(x, ...)
+{
+  print.data.frame(x, ...)
 }
 
 #' @noRd

@@ -442,21 +442,21 @@ print.UVA <- function(x, ...)
   cat("Variable pairs with wTO > 0.30 (large-to-very large redundancy)\n")
   if(any(large)){
     cat("\n")
-    print(wto_matrix[large,], quote = FALSE, row.names = FALSE, digits = 3)
+    print_table(wto_matrix[large,], quote = FALSE, row.names = FALSE, digits = 3)
   }
   ## Print 0.25
   cat("\n----\n")
   cat("\nVariable pairs with wTO > 0.25 (moderate-to-large redundancy)\n")
   if(any(moderate)){
     cat("\n")
-    print(wto_matrix[moderate,], quote = FALSE, row.names = FALSE, digits = 3)
+    print_table(wto_matrix[moderate,], quote = FALSE, row.names = FALSE, digits = 3)
   }
   ## Print 0.20
   cat("\n----\n")
   cat("\nVariable pairs with wTO > 0.20 (small-to-moderate redundancy)\n")
   if(any(small)){
     cat("\n")
-    print(wto_matrix[small,], quote = FALSE, row.names = FALSE, digits = 3)
+    print_table(wto_matrix[small,], quote = FALSE, row.names = FALSE, digits = 3)
   }
 
 }
