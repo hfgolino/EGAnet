@@ -174,6 +174,14 @@ community.prism <- function(
   # Use network matrix
   network <- abs(as.matrix(network))
 
+  # Check for square network
+  if(dim(network)[1] != dim(network)[2]){
+    stop("The network must be a square matrix", call. = FALSE)
+  }
+
+  # Remove self-loops (e.g., ones on the diagonal of a correlation matrix)
+  diag(network) <- 0
+
   # Check for names
   network <- ensure_dimension_names(network)
 

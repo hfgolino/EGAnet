@@ -288,6 +288,7 @@ void consensus_workspace_free(struct consensus_workspace* ws) {
     free(ws->community_cursor);
     free(ws->consensus_matrix);
     row_set_free(&ws->distinct);
+    louvain_ctx_free(ws->ctx);
     free(ws);
 
 }
@@ -390,7 +391,7 @@ static void consensus_application(
     // Network-only work is done once and shared by every application;
     // the context does not read `network` again (see `louvain.h`), so
     // `network` may be the consensus matrix that is reset below
-    struct louvain_ctx* ctx = louvain_ctx_create(network, m, resolution);
+    struct louvain_ctx* ctx = ws->ctx = louvain_ctx_create(network, m, resolution);
 
     // Initialize what the method needs
     if(method == CONSENSUS_ITERATIVE) {
@@ -452,6 +453,7 @@ static void consensus_application(
 
     // Free memory
     louvain_ctx_free(ctx);
+    ws->ctx = NULL;
 
 }
 
@@ -552,6 +554,11 @@ int consensus_louvain(
                 break;
             }
 
+            // Remove self-loops (every node is always co-assigned with itself)
+            for(i = 0; i < m; i++) {
+                consensus_matrix[(size_t) i * m + i] = 0;
+            }
+
             // Increase iterations
             (*iterations)++;
 
@@ -612,19 +619,39 @@ int consensus_louvain(
 // `r_seed`: `NA` for `seed = NULL`
 // `r_return_memberships`: whether to return every application (skipped
 // when R only needs the selected solution)
-SEXP r_louvain_consensus(
-    SEXP r_network, SEXP r_resolution, SEXP r_seed, SEXP r_lower_order,
-    SEXP r_consensus_iter, SEXP r_method, SEXP r_return_memberships
-) {
+//
+// `R_ExecWithCleanup()` frees the memory however the call ends: a normal
+// return, a user interrupt, or an R error (e.g., a failed allocation)
+struct consensus_call {
+    SEXP r_network, r_resolution, r_seed, r_lower_order; // arguments
+    SEXP r_consensus_iter, r_method, r_return_memberships;
+    struct consensus_workspace* ws; // memory to free
+    int* selected;
+};
+
+// Free the memory of a call
+static void consensus_call_free(void* data) {
+    struct consensus_call* call = (struct consensus_call*) data;
+    consensus_workspace_free(call->ws);
+    free(call->selected);
+    call->ws = NULL;
+    call->selected = NULL;
+}
+
+// Body of `r_louvain_consensus`
+static SEXP consensus_call_run(void* data) {
+
+    // Obtain call
+    struct consensus_call* call = (struct consensus_call*) data;
 
     // Obtain columns and arguments
-    int m = ncols(r_network);
-    int iter = asInteger(r_consensus_iter);
-    int method = asInteger(r_method);
-    const double* network = REAL(r_network);
+    int m = ncols(call->r_network);
+    int iter = asInteger(call->r_consensus_iter);
+    int method = asInteger(call->r_method);
+    const double* network = REAL(call->r_network);
 
     // Every application is returned for every method but "iterative"
-    int return_memberships = asLogical(r_return_memberships) == TRUE &&
+    int return_memberships = asLogical(call->r_return_memberships) == TRUE &&
         method != CONSENSUS_ITERATIVE && any_connected(network, m);
 
     // Initialize iterations
@@ -643,13 +670,13 @@ SEXP r_louvain_consensus(
     }
 
     // Initialize workspace and selected solution
-    struct consensus_workspace* ws = consensus_workspace_create(m, iter);
-    int* selected = (int*)malloc((m > 0 ? m : 1) * sizeof(int));
+    struct consensus_workspace* ws = call->ws = consensus_workspace_create(m, iter);
+    int* selected = call->selected = (int*)malloc((m > 0 ? m : 1) * sizeof(int));
 
     // Call the C function
     int connected = consensus_louvain(
-        ws, network, m, asReal(r_seed), asReal(r_resolution),
-        asInteger(r_lower_order), method, selected, out_memberships,
+        ws, network, m, asReal(call->r_seed), asReal(call->r_resolution),
+        asInteger(call->r_lower_order), method, selected, out_memberships,
         &iterations
     );
 
@@ -678,14 +705,31 @@ SEXP r_louvain_consensus(
     SET_STRING_ELT(names, 3, mkChar("iterations"));
     setAttrib(r_output, R_NamesSymbol, names);
 
-    // Free memory
-    free(selected);
-    consensus_workspace_free(ws);
-
     // Release protected SEXP objects
     UNPROTECT(n_protect);
 
     // Return the result
     return r_output;
+
+}
+
+SEXP r_louvain_consensus(
+    SEXP r_network, SEXP r_resolution, SEXP r_seed, SEXP r_lower_order,
+    SEXP r_consensus_iter, SEXP r_method, SEXP r_return_memberships
+) {
+
+    // Check for square network (otherwise, reads out of bounds)
+    if(nrows(r_network) != ncols(r_network)) {
+        error("The network must be a square matrix");
+    }
+
+    // Set up call
+    struct consensus_call call = {
+        r_network, r_resolution, r_seed, r_lower_order,
+        r_consensus_iter, r_method, r_return_memberships, NULL, NULL
+    };
+
+    // Return the result (always frees memory)
+    return R_ExecWithCleanup(consensus_call_run, &call, consensus_call_free, &call);
 
 }

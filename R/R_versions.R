@@ -58,6 +58,9 @@ r_community.consensus <- function(
   # Use network matrix for now
   network <- abs(as.matrix(network))
 
+  # Remove self-loops (e.g., ones on the diagonal of a correlation matrix)
+  diag(network) <- 0
+
   # Make sure there are variable names
   network <- ensure_dimension_names(network)
 
@@ -367,6 +370,9 @@ r_iterative <- function(
       break
     }
 
+    # Remove self-loops (every node is always co-assigned with itself)
+    diag(consensus_matrix) <- 0
+
     # Increase iterations
     iterations <- iterations + 1
 
@@ -513,6 +519,9 @@ r_community.prism <- function(
 
   # Use network matrix
   network <- abs(as.matrix(network))
+
+  # Remove self-loops (e.g., ones on the diagonal of a correlation matrix)
+  diag(network) <- 0
 
   # Check for names
   network <- ensure_dimension_names(network)

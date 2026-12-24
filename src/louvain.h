@@ -12,7 +12,7 @@ struct louvain_ctx;
 // context is in use (consensus clustering relies on this)
 struct louvain_ctx* louvain_ctx_create(const double* network, int n, double resolution);
 
-// One Louvain run (`seed` as in `louvain()`; 0 = clock time). Writes the last
+// One Louvain run (`seed` as in `louvain()`; 0 = `random_seed()`). Writes the last
 // valid level's membership (0-based) and modularity (either may be NULL),
 // keeps every valid level in the context when `keep_levels`, and returns
 // the number of valid levels

@@ -56,15 +56,15 @@
    same network with different seeds. Everything that depends only on the
    network is therefore computed once per network and shared by every
    run: column sums, total weight, the pairwise modularity table, the
-   diagonal, the modularity of the all-singletons membership, and the
-   original network's adjacency list. Every run also reuses one workspace
-   allocated with the context, rather than allocating its own memory.
+   diagonal, and the original network's adjacency list. Every run also
+   reuses one workspace allocated with the context, rather than allocating
+   its own memory.
 
    Exactness
 
    Decisions depend on exact floating-point comparisons (each move's gain
-   against `GAIN_EPSILON`, `<=` between level modularities, and `==`
-   between modularities inside aggregated levels), so every quantity that
+   against `GAIN_EPSILON` and `<=` between level modularities), so every
+   quantity that
    feeds a decision is computed with the same operations in the same
    order however the work is organized:
 
@@ -72,8 +72,6 @@
        pairs in the same community, in the same row-major order as a
        dense scan; pairs in different communities add nothing, so
        skipping them is exact.
-     - The modularity of the all-singletons membership (the start of
-       every level) only involves the diagonal: O(cols).
      - Aggregating a network (the original or a higher-order one) into
        a higher-order network uses its adjacency list (diagonal first,
        then neighbors j > i in ascending order, as a dense upper-triangle
@@ -90,7 +88,6 @@
 #include <R.h>
 #include <Rinternals.h>
 #include "xoshiro.h"
-#include "nanotime.h"
 #include "louvain.h"
 
 // Minimum modularity gain for a candidate move to be accepted -- filters
@@ -290,41 +287,6 @@ static double column_sums(const double* network, int cols, double* sums) {
 
 }
 
-// Modularity of the identity membership (every node in its own community):
-// only (i, i) pairs share a community, so only the diagonal contributes
-static double identity_modularity(
-    const double* network, int cols, const double* sums, double total,
-    double resolution
-) {
-
-    // Check if total is not zero (guards against divide-by-zero for
-    // empty/disconnected networks)
-    int nonzero_flag = total != 0;
-
-    // Initialize modularity
-    double Q = 0.0;
-
-    // Loop over diagonal
-    for(int i = 0; i < cols; i++) {
-
-        // Compute modularity value of (i, i)
-        double value = 0;
-        if(nonzero_flag) {
-            double edge = network[(size_t) i * cols + i];
-            value = (edge - (resolution * sums[i] * sums[i] / total)) / total;
-        }
-
-        // Update modularity (as a diagonal pair)
-        Q += value * 2;
-        Q -= value;
-
-    }
-
-    // Return modularity
-    return Q;
-
-}
-
 /* Functions for the Louvain Context */
 
 // Structure for `louvain_ctx` (see `louvain.h`)
@@ -339,7 +301,6 @@ struct louvain_ctx {
     int nonzero0;                // `total0 != 0`
     double* values0;             // upper-triangle pairwise modularity values
     double* diag0;               // diagonal (self-loops)
-    double start_modularity0;    // modularity of the identity membership
     struct adjacency_list adj0;  // adjacency list
 
     // Workspace (reused by every run)
@@ -532,13 +493,12 @@ static int aggregate_from_adjacency(
 
 // Main Louvain function: local moving on one level (the original network
 // when `is_first_level`, otherwise a higher-order network, which is
-// aggregated again whenever moves change its modularity). `first_adj` is
+// aggregated again each time local moving on it converges). `first_adj` is
 // the original network's adjacency list (first level) or NULL
 static void main_louvain(
     struct louvain_ctx* ctx,
     double* network, const struct adjacency_list* first_adj,
-    double total_sum, double update_modularity,
-    int* membership_copy, double previous_modularity,
+    double total_sum, int* membership_copy,
     int cols, int original_cols,
     double resolution, xoshiro256_state* rng_state,
     int is_first_level
@@ -580,6 +540,9 @@ static void main_louvain(
         touched_epoch[i] = -1;
     }
     int epoch = 0;
+
+    // Whether any node has moved since the last aggregation
+    int moved = 0;
 
     // `while` until there is no gain
     while(1) {
@@ -694,9 +657,6 @@ static void main_louvain(
                 // Update membership
                 membership[order] = new_membership;
 
-                // Update modularity
-                update_modularity += best_increase;
-
                 // Reset gain
                 gain = 1;
 
@@ -704,19 +664,17 @@ static void main_louvain(
 
         }
 
-        // Check for higher-order network
+        // Higher-order networks: keep passing over the nodes until no node
+        // moves, and only then aggregate (Blondel et al., 2008) -- aggregating
+        // earlier merges communities before their nodes have settled
         if(!is_first_level) {
 
-            // Check if modularity has changed
-            if(previous_modularity == update_modularity) {
+            if(gain) {
 
-                // Set gain to zero (break)
-                gain = 0;
+                // Aggregate once this level has converged
+                moved = 1;
 
-            } else {
-
-                // Reset previous modularity
-                previous_modularity = update_modularity;
+            } else if(moved) {
 
                 // Re-index membership
                 reindex_membership(membership, cols, cols, ctx->scratch);
@@ -734,35 +692,30 @@ static void main_louvain(
                 for(i = 0; i < cols; i++) {
                     ctx->diag_level[i] = network[(size_t) i * cols + i];
                 }
-                int number = aggregate_from_adjacency(
+                cols = aggregate_from_adjacency(
                     adj, ctx->diag_level, membership, cols, network
                 );
 
-                // Update number of nodes
-                cols = number;
-
-                // Populate membership and index
-                for(i = 0; i < cols; i++) {
-                    membership[i] = i;
-                    index[i] = i;
-                }
-
-                // Update total weight and modularity
+                // Update total weight
                 total_sum = column_sums(network, cols, ctx->sums);
-                update_modularity = identity_modularity(
-                    network, cols, ctx->sums, total_sum, resolution
-                );
 
                 // Rebuild adjacency list / community bookkeeping for the
                 // new (aggregated) network
                 build_adjacency_list(&ctx->adj_level, network, cols, ctx->scratch);
                 adj = &ctx->adj_level;
 
+                // Reset membership, index, and community bookkeeping
                 for(i = 0; i < cols; i++) {
+                    membership[i] = i;
+                    index[i] = i;
                     sigma_tot[i] = adj->degree[i];
                     touched_epoch[i] = -1;
                 }
                 epoch = 0;
+
+                // Continue with the new network
+                moved = 0;
+                gain = 1;
 
             }
 
@@ -889,11 +842,6 @@ struct louvain_ctx* louvain_ctx_create(const double* network, int n, double reso
         ctx->diag0[i] = network[(size_t) i * n + i];
     }
 
-    // Compute modularity of the identity membership
-    ctx->start_modularity0 = identity_modularity(
-        network, n, ctx->sums, ctx->total0, resolution
-    );
-
     // Build adjacency list of the original network
     build_adjacency_list(&ctx->adj0, network, n, ctx->scratch);
 
@@ -950,13 +898,10 @@ int louvain_ctx_run(
     double resolution = ctx->resolution;
 
     // Seed the random number generator (xoshiro256++, consistent with the
-    // rest of {EGAnet}) -- a `seed` of 0 falls back to clock time
-    uint64_t seed_value = (uint64_t) seed;
-    if(seed_value == 0) {
-        seed_value = get_time_ns();
-    }
+    // rest of {EGAnet}) -- a `seed` of 0 falls back to `random_seed()`, which
+    // is unique across parallel workers (the clock alone is not)
     xoshiro256_state rng_state;
-    seed_xoshiro256(&rng_state, seed_value);
+    seed_xoshiro256(&rng_state, seed_from_double(seed));
 
     // Allocate level storage on first request (only `r_louvain` keeps levels)
     if(keep_levels && ctx->levels == NULL) {
@@ -969,16 +914,15 @@ int louvain_ctx_run(
 
     // Compute first level
     main_louvain(
-        ctx, NULL, &ctx->adj0, ctx->total0, ctx->start_modularity0,
-        membership_copy, 0.0, n, n, resolution, &rng_state, 1 /* is_first_level */
+        ctx, NULL, &ctx->adj0, ctx->total0, membership_copy, n, n, resolution, &rng_state, 1 /* is_first_level */
     );
 
     // Compute modularity
     double modularity = original_modularity(ctx, membership_copy);
 
     // Level 0 (the finest partition) is always valid to return --
-    // `valid_levels` only grows further when a coarser level both
-    // improves modularity and isn't a full collapse to one community
+    // `valid_levels` only grows further when a coarser level improves
+    // modularity
     int valid_levels = 1;
 
     // Store level
@@ -1016,16 +960,12 @@ int louvain_ctx_run(
             &ctx->adj0, ctx->diag0, membership_copy, n, ctx->higher_order
         );
 
-        // Compute total weight and modularity of the identity membership
+        // Compute total weight
         double total = column_sums(ctx->higher_order, number, ctx->sums);
-        double start = identity_modularity(
-            ctx->higher_order, number, ctx->sums, total, resolution
-        );
 
         // Compute next level
         main_louvain(
-            ctx, ctx->higher_order, NULL, total, start,
-            membership_copy, best_modularity, number, n,
+            ctx, ctx->higher_order, NULL, total, membership_copy, number, n,
             resolution, &rng_state, 0 /* is_first_level */
         );
 
@@ -1037,19 +977,9 @@ int louvain_ctx_run(
             break;
         }
 
-        // Count number of zeros (unidimensionality)
-        int all_zero = 0;
-        for(int i = 0; i < n; i++) {
-            all_zero += membership_copy[i] == 0;
-        }
-
-        // If number of zeros is the same as length of memberships, then break
-        if(all_zero == n) {
-            break;
-        }
-
-        // This level improved modularity and isn't a full collapse -- safe
-        // to return it (and any level up to it) to the caller
+        // This level improved modularity -- safe to return it (and any level
+        // up to it) to the caller, including when every node is merged into
+        // a single community (unidimensional)
         memcpy(ctx->best_membership, membership_copy, n * sizeof(int));
         best_modularity = modularity;
         if(keep_levels) {
@@ -1079,21 +1009,40 @@ int louvain_ctx_run(
 // `r_lower_order`: 0 = order = "higher" (default; full multilevel
 // aggregation), 1 = order = "lower" (first local-moving pass only,
 // no community merging)
-SEXP r_louvain(SEXP r_input_network, SEXP r_resolution, SEXP r_seed, SEXP r_lower_order) {
+//
+// `R_ExecWithCleanup()` frees the context however the call ends: a normal
+// return, a user interrupt, or an R error (e.g., a failed allocation)
+struct louvain_call {
+    SEXP r_input_network, r_resolution, r_seed, r_lower_order; // arguments
+    struct louvain_ctx* ctx; // memory to free
+};
+
+// Free the memory of a call
+static void louvain_call_free(void* data) {
+    struct louvain_call* call = (struct louvain_call*) data;
+    louvain_ctx_free(call->ctx);
+    call->ctx = NULL;
+}
+
+// Body of `r_louvain`
+static SEXP louvain_call_run(void* data) {
 
     // Initialize iterators
     int i, j;
 
+    // Obtain call
+    struct louvain_call* call = (struct louvain_call*) data;
+
     // Obtain columns
-    int cols = ncols(r_input_network);
+    int cols = ncols(call->r_input_network);
 
     // Call the C functions
-    struct louvain_ctx* ctx = louvain_ctx_create(
-        REAL(r_input_network), cols, REAL(r_resolution)[0]
+    struct louvain_ctx* ctx = call->ctx = louvain_ctx_create(
+        REAL(call->r_input_network), cols, REAL(call->r_resolution)[0]
     );
     int valid_levels = louvain_ctx_run(
-        ctx, REAL(r_seed)[0], INTEGER(r_lower_order)[0], 1 /* keep_levels */,
-        NULL, NULL
+        ctx, REAL(call->r_seed)[0], INTEGER(call->r_lower_order)[0],
+        1 /* keep_levels */, NULL, NULL
     );
 
     // Create R output list
@@ -1113,9 +1062,6 @@ SEXP r_louvain(SEXP r_input_network, SEXP r_resolution, SEXP r_seed, SEXP r_lowe
         REAL(r_modularities)[j] = ctx->level_modularity[j];
     }
 
-    // Free memory
-    louvain_ctx_free(ctx);
-
     // Set output list elements
     SET_VECTOR_ELT(r_output, 0, r_memberships);
     SET_VECTOR_ELT(r_output, 1, r_modularities);
@@ -1131,5 +1077,22 @@ SEXP r_louvain(SEXP r_input_network, SEXP r_resolution, SEXP r_seed, SEXP r_lowe
 
     // Return the result
     return r_output;
+
+}
+
+SEXP r_louvain(SEXP r_input_network, SEXP r_resolution, SEXP r_seed, SEXP r_lower_order) {
+
+    // Check for square network (otherwise, reads out of bounds)
+    if(nrows(r_input_network) != ncols(r_input_network)) {
+        error("The network must be a square matrix");
+    }
+
+    // Set up call
+    struct louvain_call call = {
+        r_input_network, r_resolution, r_seed, r_lower_order, NULL
+    };
+
+    // Return the result (always frees memory)
+    return R_ExecWithCleanup(louvain_call_run, &call, louvain_call_free, &call);
 
 }

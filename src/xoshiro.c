@@ -173,8 +173,16 @@ uint64_t seed_from_double(double seed) {
         return random_seed();
     }
 
-    // Return seed (non-negative)
-    return (uint64_t) fabs(seed);
+    // Ensure non-negative
+    seed = fabs(seed);
+
+    // Largest seed (converting 2^64 or more to `uint64_t` is undefined)
+    if(seed >= 18446744073709551616.0) {
+        return UINT64_MAX;
+    }
+
+    // Return seed
+    return (uint64_t) seed;
 
 }
 

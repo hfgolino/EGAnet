@@ -40,6 +40,8 @@ struct consensus_workspace {
     int* community_cursor;    // max_n: counting sort ("iterative")
     double* consensus_matrix; // max_n x max_n ("iterative")
     struct row_set distinct;  // distinct applications ("most_common")
+    struct louvain_ctx* ctx;  // Louvain context in use (kept here so that an
+                              // interrupted run can free it)
 };
 
 // Create a workspace

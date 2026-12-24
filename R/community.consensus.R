@@ -195,6 +195,9 @@ community.consensus <- function(
   # Use network matrix for now
   network <- abs(as.matrix(network))
 
+  # Remove self-loops (e.g., ones on the diagonal of a correlation matrix)
+  diag(network) <- 0
+
   # Make sure there are variable names
   network <- ensure_dimension_names(network)
 

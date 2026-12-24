@@ -82,27 +82,94 @@ static int prism_consensus(
 
 /* Functions for PRISM */
 
+// Memory of one PRISM call, kept together so that it can be freed however
+// the call ends (see `r_prism`)
+struct prism_memory {
+    struct consensus_workspace* ws; // shared by every consensus
+    double* subgraph;               // n x n
+    int* wc;                        // n: memberships (output)
+    int* index;
+    int* subgraph_wc;
+    int* current_wc;
+    int* updated_wc;
+    int* cluster_start;
+    int* cluster_nodes;
+    int* fill;
+    int* expand;
+    int* store_first;
+    int* store_counts;
+    int** store;                    // stored memberships of each cluster
+    int n_store;                    // number of clusters in `store`
+};
+
+// Free the stored memberships
+static void prism_store_free(struct prism_memory* memory) {
+
+    // Check for stored memberships
+    if(memory->store == NULL) {
+        return;
+    }
+
+    // Free memory
+    for(int i = 0; i < memory->n_store; i++) {
+        free(memory->store[i]);
+    }
+    free(memory->store);
+
+    // Reset
+    memory->store = NULL;
+    memory->n_store = 0;
+
+}
+
+// Free all memory
+static void prism_memory_free(struct prism_memory* memory) {
+
+    // Free memory
+    prism_store_free(memory);
+    consensus_workspace_free(memory->ws);
+    free(memory->subgraph);
+    free(memory->wc);
+    free(memory->index);
+    free(memory->subgraph_wc);
+    free(memory->current_wc);
+    free(memory->updated_wc);
+    free(memory->cluster_start);
+    free(memory->cluster_nodes);
+    free(memory->fill);
+    free(memory->expand);
+    free(memory->store_first);
+    free(memory->store_counts);
+
+    // Reset pointers
+    memset(memory, 0, sizeof(*memory));
+
+}
+
 // Pairwise Resolution Iteration via Subgraph Modularity
 static void prism(
+    struct prism_memory* memory, // `wc` allocated; the rest is set here
     const double* network, int n,
     double seed, double resolution, int lower_order, int consensus_iter,
-    int consensus_method, int allow_singleton,
-    int* wc // output: 1-based labels, 0 = NA
+    int consensus_method, int allow_singleton
 ) {
 
+    // Obtain output: 1-based labels, 0 = NA
+    int* wc = memory->wc;
+
     // Initialize workspace (shared by every consensus) and scratch
-    struct consensus_workspace* ws = consensus_workspace_create(n, consensus_iter);
-    double* subgraph = (double*)malloc((size_t) n * n * sizeof(double));
-    int* index = (int*)malloc(n * sizeof(int));
-    int* subgraph_wc = (int*)malloc(n * sizeof(int));
-    int* current_wc = (int*)malloc(n * sizeof(int));
-    int* updated_wc = (int*)malloc(n * sizeof(int));
-    int* cluster_start = (int*)malloc((n + 1) * sizeof(int));
-    int* cluster_nodes = (int*)malloc(n * sizeof(int));
-    int* fill = (int*)malloc(n * sizeof(int));
-    int* expand = (int*)malloc(n * sizeof(int));
-    int* store_first = (int*)malloc(n * sizeof(int));
-    int* store_counts = (int*)malloc(n * sizeof(int));
+    struct consensus_workspace* ws = memory->ws = consensus_workspace_create(n, consensus_iter);
+    double* subgraph = memory->subgraph = (double*)malloc((size_t) n * n * sizeof(double));
+    int* index = memory->index = (int*)malloc(n * sizeof(int));
+    int* subgraph_wc = memory->subgraph_wc = (int*)malloc(n * sizeof(int));
+    int* current_wc = memory->current_wc = (int*)malloc(n * sizeof(int));
+    int* updated_wc = memory->updated_wc = (int*)malloc(n * sizeof(int));
+    int* cluster_start = memory->cluster_start = (int*)malloc((n + 1) * sizeof(int));
+    int* cluster_nodes = memory->cluster_nodes = (int*)malloc(n * sizeof(int));
+    int* fill = memory->fill = (int*)malloc(n * sizeof(int));
+    int* expand = memory->expand = (int*)malloc(n * sizeof(int));
+    int* store_first = memory->store_first = (int*)malloc(n * sizeof(int));
+    int* store_counts = memory->store_counts = (int*)malloc(n * sizeof(int));
 
     // Estimate initial memberships
     prism_consensus(
@@ -134,7 +201,8 @@ static void prism(
 
         // Store results: one block of n_clusters x |C_i| memberships per
         // target cluster i
-        int** store = (int**)calloc((size_t) (n_clusters > 0 ? n_clusters : 1), sizeof(int*));
+        int** store = memory->store = (int**)calloc((size_t) (n_clusters > 0 ? n_clusters : 1), sizeof(int*));
+        memory->n_store = n_clusters;
 
         // Initialize clusters to expand
         int n_expand = 0;
@@ -221,10 +289,7 @@ static void prism(
         if(n_expand == 0) {
 
             // Free memory
-            for(int i = 0; i < n_clusters; i++) {
-                free(store[i]);
-            }
-            free(store);
+            prism_store_free(memory);
 
             break;
 
@@ -320,10 +385,7 @@ static void prism(
         }
 
         // Free memory
-        for(int i = 0; i < n_clusters; i++) {
-            free(store[i]);
-        }
-        free(store);
+        prism_store_free(memory);
 
         // Check that there was an update
         if(memcmp(updated_wc, wc, n * sizeof(int)) == 0) {
@@ -360,41 +422,42 @@ static void prism(
 
     }
 
-    // Free memory
-    consensus_workspace_free(ws);
-    free(subgraph);
-    free(index);
-    free(subgraph_wc);
-    free(current_wc);
-    free(updated_wc);
-    free(cluster_start);
-    free(cluster_nodes);
-    free(fill);
-    free(expand);
-    free(store_first);
-    free(store_counts);
-
 }
 
 // `r_consensus_method`: 0 = "most_common", 1 = "highest_modularity",
 // 2 = "iterative" (see src/consensus.h); `r_seed`: `NA` for `seed = NULL`
-SEXP r_prism(
-    SEXP r_network, SEXP r_seed, SEXP r_resolution, SEXP r_lower_order,
-    SEXP r_consensus_iter, SEXP r_consensus_method, SEXP r_allow_singleton
-) {
+//
+// `R_ExecWithCleanup()` frees the memory however the call ends: a normal
+// return, a user interrupt, or an R error (e.g., a failed allocation)
+struct prism_call {
+    SEXP r_network, r_seed, r_resolution, r_lower_order; // arguments
+    SEXP r_consensus_iter, r_consensus_method, r_allow_singleton;
+    struct prism_memory memory; // memory to free
+};
+
+// Free the memory of a call
+static void prism_call_free(void* data) {
+    prism_memory_free(&((struct prism_call*) data)->memory);
+}
+
+// Body of `r_prism`
+static SEXP prism_call_run(void* data) {
+
+    // Obtain call
+    struct prism_call* call = (struct prism_call*) data;
 
     // Obtain columns
-    int n = ncols(r_network);
+    int n = ncols(call->r_network);
 
     // Initialize memberships
-    int* wc = (int*)malloc((n > 0 ? n : 1) * sizeof(int));
+    int* wc = call->memory.wc = (int*)malloc((n > 0 ? n : 1) * sizeof(int));
 
     // Call the C function
     prism(
-        REAL(r_network), n,
-        asReal(r_seed), asReal(r_resolution), asInteger(r_lower_order),
-        asInteger(r_consensus_iter), asInteger(r_consensus_method),
-        asLogical(r_allow_singleton), wc
+        &call->memory, REAL(call->r_network), n,
+        asReal(call->r_seed), asReal(call->r_resolution),
+        asInteger(call->r_lower_order), asInteger(call->r_consensus_iter),
+        asInteger(call->r_consensus_method), asLogical(call->r_allow_singleton)
     );
 
     // Convert the memberships to an R numeric vector (0 = missing)
@@ -404,13 +467,31 @@ SEXP r_prism(
         output[v] = (wc[v] > 0) ? (double) wc[v] : NA_REAL;
     }
 
-    // Free memory
-    free(wc);
-
     // Release protected SEXP objects
     UNPROTECT(1);
 
     // Return the result
     return r_output;
+
+}
+
+SEXP r_prism(
+    SEXP r_network, SEXP r_seed, SEXP r_resolution, SEXP r_lower_order,
+    SEXP r_consensus_iter, SEXP r_consensus_method, SEXP r_allow_singleton
+) {
+
+    // Check for square network (otherwise, reads out of bounds)
+    if(nrows(r_network) != ncols(r_network)) {
+        error("The network must be a square matrix");
+    }
+
+    // Set up call (memory starts as `NULL`)
+    struct prism_call call = {
+        r_network, r_seed, r_resolution, r_lower_order,
+        r_consensus_iter, r_consensus_method, r_allow_singleton, {0}
+    };
+
+    // Return the result (always frees memory)
+    return R_ExecWithCleanup(prism_call_run, &call, prism_call_free, &call);
 
 }

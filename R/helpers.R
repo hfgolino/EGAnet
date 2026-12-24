@@ -350,6 +350,9 @@ louvain <- function(graph, resolution = 1, seed = NULL, order = c("higher", "low
   # Accept either an {igraph} network or a (already `abs`-valued) matrix
   network <- swiftelse(is(graph, "igraph"), igraph2matrix(graph), as.matrix(graph))
 
+  # Ensure double storage (copies only when not already double)
+  storage.mode(network) <- "double"
+
   # Call from C
   result <- .Call(
     "r_louvain",

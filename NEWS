@@ -6,6 +6,16 @@ WEBSITE: https://r-ega.net
 
 +	FIX: Louvain aggregation (`q`) counted the self-loops of an aggregated community twice
 
++	FIX: Louvain (`louvain.c`) discarded solutions that merged all nodes into a single community, so `community.unidimensional(uni.method = "louvain")` (default in `EGA`) could return more than one dimension for unidimensional data and depend on the `seed` (#191)
+
++	FIX: `community.consensus` and `community.prism` ignore the diagonal of the network (e.g., ones in a correlation matrix), including the consensus matrix of the "iterative" method, consistent with `community.detection` and version 2.4.1 (#191)
+
++	FIX: Louvain (`louvain.c`) aggregated higher-order networks after a single pass rather than once no node moves (Blondel et al., 2008), which gave slightly lower modularity on average; solutions for a given `seed` may differ from earlier development versions
+
++	FIX: Louvain with `seed = NULL` could use the same random stream in parallel workers; `community.consensus` errors for non-square networks rather than returning invalid memberships
+
++	FIX: interrupting `community.detection(algorithm = "louvain")`, `community.consensus`, or `community.prism` no longer leaks memory
+
 +	FIX: `community.consensus(consensus.method = "lowest_tefi", membership.only = FALSE)` errored ("length of 'dimnames' [2] not equal to array extent"); its `proportion_table` now reports the unique memberships alongside their proportions, as for "most_common"
 
 +	FIX: `label` collided with `ggnet2`'s native `label` argument and drew a second text layer over node names; it is now disabled and raises a warning pointing to `node.label` (custom text) and `label.size = 0` (remove labels)
