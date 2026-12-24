@@ -49,3 +49,19 @@ jobs:
         with:
           args: 'c("--no-manual", "--as-cran")'
           upload-snapshots: true
+
+      # `R CMD check` above also runs `tests/available-memory.R` on every system
+      - name: Compare available memory with the operating system
+        run: Rscript .github/scripts/check-available-memory.R check/EGAnet.Rcheck
+
+      # `free` translates its header in Spanish, which caused #188
+      - name: Check available memory in Spanish (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y language-pack-es
+          export LANG=es_ES.UTF-8 LC_ALL=es_ES.UTF-8 LANGUAGE=es
+          free
+          Rscript -e 'stopifnot(grepl("^es_ES", Sys.getlocale("LC_CTYPE")))'
+          Rscript .github/scripts/check-available-memory.R check/EGAnet.Rcheck
+          R_LIBS=check/EGAnet.Rcheck Rscript tests/available-memory.R

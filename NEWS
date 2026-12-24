@@ -2,6 +2,10 @@ WEBSITE: https://r-ega.net
 
 ## Changes in version 2.5.0
 
++	FIX: `available_memory` returned no value on non-English Linux systems, so functions that run in parallel (e.g., `bootEGA`) stopped with "argument is of length zero"; it now asks Windows, macOS, and Linux directly in C (`available_memory.c`) rather than parsing the output of system commands, respects job and container memory limits on Linux (e.g., SLURM, Docker), and the memory check is skipped when available memory is unknown (#188; thanks to ArchieJamDev and kocmocgim, #189)
+
++	FIX: functions that run in parallel changed the `future.globals.maxSize` option for the rest of the R session; it is now restored
+
 +	FIX: `modularity(signed = TRUE)` weighted the positive and negative parts incorrectly (used P - N rather than P + N) for networks with both positive and negative edges; networks with only one sign and `signed = FALSE` were not affected
 
 +	FIX: Louvain aggregation (`q`) counted the self-loops of an aggregated community twice

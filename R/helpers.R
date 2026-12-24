@@ -515,67 +515,24 @@ clear_memory <- function()
 
 #' @noRd
 # Get available memory ----
-# Updated 18.10.2023
+# Asks the operating system directly in C (`available_memory.c`), so
+# the result does not depend on language or installed commands
+# Always returns a single value: bytes or `NA` (if unknown)
+# Updated 24.12.2026
 available_memory <- function()
 {
 
-  # Get operating system
-  OS <- tolower(Sys.info()["sysname"])
+  # Get bytes
+  bytes <- tryCatch(
+    .Call("r_available_memory", PACKAGE = "EGAnet"),
+    error = function(e){NA_real_}
+  )
 
-  # Branch based on OS
-  if(OS == "windows"){ # Windows
-
-    # Alternative (outputs memory in kB)
-    bytes <- as.numeric(
-      trimws(system("wmic OS get FreePhysicalMemory", intern = TRUE))[2]
-    ) * 1e+03
-
-  }else if(OS == "linux"){ # Linux
-
-    # Split system information
-    info_split <- strsplit(system("free", intern = TRUE), split = " ")
-
-    # Remove "Mem:" and "Swap:"
-    info_split <- lapply(info_split, function(x){gsub("Mem:", "", x)})
-    info_split <- lapply(info_split, function(x){gsub("Swap:", "", x)})
-
-    # Get actual values
-    info_split <- lapply(info_split, function(x){x[x != ""]})
-
-    # Bind values
-    info_split <- do.call(rbind, info_split[1:2])
-
-    # Get free values (Linux reports in *kilo*bytes -- thanks, Aleksandar Tomasevic)
-    bytes <- as.numeric(info_split[2, info_split[1,] == "available"]) * 1e+03
-
-  }else{ # Mac
-
-    # System information
-    system_info <- system("top -l 1 -s 0 | grep PhysMem", intern = TRUE)
-
-    # Get everything after comma
-    unused <- gsub(" .*,", "", system_info)
-
-    # Get values only
-    value <- gsub(" unused.", "", gsub("PhysMem: ", "", unused))
-
-    # Check for bytes
-    if(grepl("M", value)){
-      bytes <- as.numeric(gsub("M", "", value)) * 1e+06
-    }else if(grepl("G", value)){
-      bytes <- as.numeric(gsub("G", "", value)) * 1e+09
-    }else if(grepl("K", value)){
-      bytes <- as.numeric(gsub("K", "", value)) * 1e+03
-    }else if(grepl("B", value)){ # edge case
-      bytes <- as.numeric(gsub("B", "", value)) * 1
-    }else if(grepl("T", value)){ # edge case
-      bytes <- as.numeric(gsub("T", "", value)) * 1e+12
-    }
-
-  }
+  # Check for usable value
+  usable <- is.numeric(bytes) && length(bytes) == 1 && is.finite(bytes) && bytes >= 0
 
   # Return bytes
-  return(bytes)
+  return(swiftelse(usable, bytes, NA_real_))
 
 }
 
@@ -603,7 +560,7 @@ restore_state <- function()
 
 #' @noRd
 # Wrapper for parallelization ----
-# Updated 01.03.2024
+# Updated 24.12.2026
 parallel_process <- function(
     iterations, # number of iterations
     datalist = NULL, # list of data
@@ -617,13 +574,10 @@ parallel_process <- function(
 ){
 
   # Get available memory
-  memory_available <- try(
-    available_memory(),
-    silent = TRUE
-  )
+  memory_available <- available_memory()
 
-  # In case the memory check fails
-  if(!is(memory_available, "try-error")){
+  # Skip check if available memory is unknown
+  if(!is.na(memory_available)){
 
     # Check for global environment size
     if(export){ # needs `isTRUE` in case of character vector
@@ -645,13 +599,17 @@ parallel_process <- function(
       )
     }
 
-    # Set max size
-    memory_options <- options(future.globals.maxSize = memory_available)
-
-    # Set up undo changes
-    on.exit(memory_options)
-
   }
+
+  # Set max size (no limit if available memory is unknown)
+  memory_options <- options(
+    future.globals.maxSize = swiftelse(
+      is.na(memory_available), Inf, memory_available
+    )
+  )
+
+  # Set up undo changes
+  on.exit(options(memory_options), add = TRUE)
 
   # Set up plan
   parallel_plan <- future::plan(
@@ -660,7 +618,7 @@ parallel_process <- function(
   )
 
   # Set up undo changes
-  on.exit(future::plan(parallel_plan))
+  on.exit(future::plan(parallel_plan), add = TRUE)
 
   # Check for progress
   if(isTRUE(progress)){
